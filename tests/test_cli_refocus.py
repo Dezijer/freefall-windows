@@ -846,9 +846,12 @@ def test_mac_front_pid_is_none_when_lsappinfo_fails(monkeypatch):
     assert MacFrontApp().front_pid() is None
 
 
-def test_only_macos_has_a_front_app_reader(monkeypatch):
-    monkeypatch.setattr(focus.sys, "platform", "win32")
+def test_front_app_reader_by_platform(monkeypatch):
+    monkeypatch.setattr(focus.sys, "platform", "linux")
     assert make_front_app() is None
+    monkeypatch.setattr(focus.sys, "platform", "win32")
+    monkeypatch.setattr("freefall.act.focus_win._api", lambda: (None, None))
+    assert isinstance(make_front_app(), focus.WindowsFrontApp)
     monkeypatch.setattr(focus.sys, "platform", "darwin")
     assert isinstance(make_front_app(), MacFrontApp)
 

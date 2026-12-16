@@ -108,6 +108,8 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    interactive: bool,
+    pending: Option<(String, Instant)>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -139,6 +141,8 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            interactive: false,
+            pending: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -153,6 +157,43 @@ impl<T: Transport> Client<T> {
 
     pub fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Interactive clients must explicitly answer the matching request.
+    /// Headless callers still deny immediately. Never wait on the UI inside
+    /// the event loop: Esc, the gate timer and disconnects must keep working.
+    pub fn defer_confirmations(&mut self) {
+        self.interactive = true;
+    }
+
+    pub fn answer_confirmation(&mut self, id: &str, approve: bool) -> Result<(), String> {
+        let Some((pending, deadline)) = &self.pending else {
+            return Ok(());
+        };
+        if pending != id {
+            return Ok(());
+        }
+        let approved = approve && !self.stopped && Instant::now() < *deadline;
+        self.pending = None;
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: id.to_owned(),
+                approved,
+            },
+        )
+    }
+
+    /// Overlay positions are in desktop pixels, relative to the exact frame
+    /// the brain saw, including the origin of a cropped or secondary display.
+    pub fn global_target(&self, cmd: &WireCommand) -> Option<(f64, f64)> {
+        let p = cmd.target?;
+        let seq = cmd.frame_seq.or(cmd.seq)?;
+        let (_, mapping) = self.frames.iter().find(|(n, _)| *n == seq)?;
+        if !p.x.is_finite() || !p.y.is_finite() || p.x < 0.0 || p.y < 0.0 {
+            return None;
+        }
+        mapping.to_global(p.x as i64, p.y as i64).ok()
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -320,6 +361,11 @@ impl<T: Transport> Client<T> {
     /// Receive and handle at most one message, and carry on after a `wait`
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        if let Some((id, deadline)) = self.pending.clone()
+            && Instant::now() >= deadline
+        {
+            self.answer_confirmation(&id, false)?;
+        }
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         let text = match self.t.recv(timeout)? {
@@ -352,6 +398,13 @@ impl<T: Transport> Client<T> {
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
+            }
+            BrainEvent::ConfirmRequest(r) if self.interactive && !self.stopped => {
+                if let Some((id, _)) = self.pending.clone() {
+                    self.answer_confirmation(&id, false)?;
+                }
+                let ttl = Duration::from_secs_f64(r.countdown_s.clamp(0.0, 60.0));
+                self.pending = Some((r.confirm_id.clone(), Instant::now() + ttl));
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;

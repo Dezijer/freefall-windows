@@ -5,16 +5,18 @@ from __future__ import annotations
 import argparse
 import asyncio
 import errno
+import io
 import json
 import os
 import sys
 import time
-from contextlib import aclosing
+from contextlib import AsyncExitStack, aclosing
 from pathlib import Path
 from typing import TextIO
 
 from . import __version__
 from .config import Config, ConfigError, load_config, split_spec
+from .platforms import device_label, local_platform
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -120,7 +122,7 @@ def _perm_checks_windows() -> list[tuple[str, str, str]]:
         (
             "Input injection",
             "ok" if elevated else "limited",
-            "--live" + ("" if elevated else " (elevated targets need running as administrator)"),
+            "--live" + ("" if elevated else " (cannot control elevated windows)"),
         )
     )
     try:
@@ -235,20 +237,23 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     import httpx
 
     out = []
-    # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
-    async with (
-        httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
-        httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
-    ):
+    # Construct the proxy-aware client only for non-local URLs. Initializing
+    # an optional proxy transport can itself fail before a loopback probe.
+    clients = {}
+    async with AsyncExitStack() as stack:
         for vendor in ("ollama", "lmstudio", "vllm"):
             try:
                 url = cfg.base_url(vendor)
             except ValueError as exc:
                 out.append((vendor, f"misconfigured: {exc}"))
                 continue
-            c = local_c if _is_loopback(url) else remote_c
+            trust_env = not _is_loopback(url)
             try:
-                r = await c.get(f"{url}/models")
+                if trust_env not in clients:
+                    clients[trust_env] = await stack.enter_async_context(
+                        httpx.AsyncClient(timeout=0.5, trust_env=trust_env, transport=transport)
+                    )
+                r = await clients[trust_env].get(f"{url}/models")
                 out.append((vendor, _local_server_status(r, url)))
             except Exception:
                 out.append((vendor, f"not running ({url})"))
@@ -521,6 +526,7 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     from .audio.stt import LOCAL_VENDOR, language_name, probe_local
 
     vendor, _ = split_spec(cfg.stt)
+    device = device_label()
     lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
     if vendor == "fake":
         return f"{cfg.stt} (scripted, no audio is sent anywhere){lang}", None
@@ -538,22 +544,21 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         if missing:
             fix = (
                 f"Voice uses {cfg.stt}, which needs {KEY_ENV_FOR.get(key, 'a ' + key + ' key')}. Set it, or keep "
-                "the voice on this Mac with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
+                f"the voice on {device} with a local Whisper server: --stt whisper-local."
             )
         return line, fix
     base = cfg.base_url_unchecked(LOCAL_VENDOR)
     status = asyncio.run((probe or probe_local)(base))
-    line = f"{cfg.stt}, audio stays on this Mac: {status}{lang}"
+    line = f"{cfg.stt}, audio stays on {device}: {status}{lang}"
     if status.startswith("answers"):
         return line, None
     if status.startswith("REFUSED"):
         return line, (
-            f"The local speech-to-text URL is not on this Mac ({base}). Set "
+            f"The local speech-to-text URL is invalid or not on {device}. Set "
             "FREEFALL_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:8178/v1."
         )
     return line, (
-        f"Voice is set to stay on this Mac, but no local Whisper server answers at {base}. "
-        f"Start one (README: Voice that stays on your Mac): {LOCAL_STT_START}"
+        f"Voice is set to stay on {device}, but no local Whisper server answers at {base}. Start one: {LOCAL_STT_START}"
     )
 
 
@@ -669,7 +674,7 @@ def cmd_doctor(args) -> int:
     print(f"Voice (speech-to-text): {voice_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
-    print("Agent CLIs signed in on this Mac (their own status command only):")
+    print("Agent CLIs signed in on this computer (their own status command only):")
     for line in agent_accounts_check():
         print(f"  {line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
@@ -840,10 +845,17 @@ async def _run_async(args, cfg: Config) -> int:
 
         loop = asyncio.get_running_loop()
         on_user_input = watch_user_input(brain, executor, loop)
+
+        def monitor_stopped() -> None:
+            # The hook has already tripped the kill switch. Don't wait for
+            # the model's next token (or the end of a long wait) to let go.
+            loop.call_soon_threadsafe(executor.release_all)
+            loop.call_soon_threadsafe(out, f"KILL SWITCH: {killswitch.reason}, stopping")
+
         monitor = UserInputMonitor(
             killswitch,
             on_user_input=on_user_input if live else None,
-            on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
+            on_kill=monitor_stopped,
         ).start()
         brain.user_idle = monitor.idle_for
         if monitor.error:
@@ -1281,7 +1293,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument(
         "--stt",
         help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe, deepseek:asr, or parakeet:v3 or "
-        "whisper-local to keep the audio on this Mac (setup: the README section Voice that stays on your Mac)",
+        "whisper-local to keep the audio on this computer",
     )
     r.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     mode = r.add_mutually_exclusive_group()
@@ -1506,7 +1518,12 @@ def serve_notes(cfg: Config) -> list[str]:
     key_vendor = _key_vendor(cfg.provider)
     if not _vendor_has_key(cfg, cfg.provider):
         env = KEY_ENV_FOR.get(key_vendor or "", f"a {key_vendor} key")
-        if from_app is not None:
+        if local_platform() == "windows":
+            notes.append(
+                f"model {cfg.provider} needs {env}. Add it in Settings > Models, or set "
+                f"$env:{env} in PowerShell before starting the brain. You can also pick another model."
+            )
+        elif from_app is not None:
             notes.append(
                 f"model {cfg.provider} needs {env}, which is not saved in Freefall.app: tasks will fail "
                 "until you paste it in Settings > Models or pick another model"
@@ -1520,7 +1537,8 @@ def serve_notes(cfg: Config) -> list[str]:
     elif key_vendor is not None:
         src = cfg.api_key_source(key_vendor)
         supplied = set(filter(None, (from_app or "").split(",")))
-        where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
+        source = "from Freefall" if local_platform() == "windows" else "from Freefall.app (Keychain)"
+        where = source if src in supplied else "from this environment"
         notes.append(f"model {cfg.provider} uses {src}, {where}")
     from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
 
@@ -1528,7 +1546,7 @@ def serve_notes(cfg: Config) -> list[str]:
         try:
             notes.append(
                 f"speech-to-text {cfg.stt} at {loopback_url(cfg.base_url_unchecked(LOCAL_VENDOR))}: "
-                "audio stays on this Mac"
+                f"audio stays on {device_label()}"
             )
         except LocalURLError as exc:
             notes.append(f"speech-to-text {cfg.stt} is refused: {exc}")
@@ -1547,7 +1565,7 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
     base_prefix = base_prefix or sys.base_prefix
     p = Path(prefix)
     if p.name == "python" and p.parent.name == "brain" and (p.parent / "manifest.json").exists():
-        origin = "bundled in Freefall.app"
+        origin = "bundled in Freefall" if local_platform() == "windows" else "bundled in Freefall.app"
     elif prefix != base_prefix:
         origin = f"venv {prefix}"
     else:
@@ -1575,9 +1593,21 @@ def exit_with_app(stdin=None) -> None:
     threading.Thread(target=watch, name="exit-with-app", daemon=True).start()
 
 
+def _windows_app_streams() -> None:
+    """The Windows client reads its bundled brain's pipes as UTF-8. Its
+    isolated Python ignores PYTHONIOENCODING. A local code page can corrupt
+    logs or fail at the first non-Latin path, even before the brain starts."""
+    if local_platform() != "windows" or os.environ.get("FREEFALL_EXIT_WITH_APP") != "1":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper) and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def cmd_serve(args):
     from .server import serve
 
+    _windows_app_streams()
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True

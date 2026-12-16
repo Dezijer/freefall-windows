@@ -338,12 +338,17 @@ def match(
     if verb == "press" and rest:
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
         chord = re.sub(r"\s(key|keys)$", "", chord, flags=re.I).strip()
-        words = chord.replace("+", " ").split()
-        if not words or len(words) > 5:
+        # Preserve a trailing ++ (the plus key), not just its modifiers.
+        windows = resolve_platform(platform) == "windows"
+        chord = re.sub(r"\s*\+\s*", "+", chord)
+        keys = parse_combo("+".join(chord.split()), windows=windows)
+        if keys is None or len(keys) > 5:
             return None
-        keys = parse_combo("+".join(words))
-        if keys is None:
-            return None
+        # plan() produces a line which both the gate and the client parse
+        # again. On Windows our internal "delete" means Backspace, while
+        # a literal "delete" in a command means the forward Delete key.
+        if windows:
+            keys = ["backspace" if k == "delete" else k for k in keys]
         return Intent("press", keys=tuple(keys))
 
     m = _CLICK.match(low)

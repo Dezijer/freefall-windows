@@ -7,11 +7,14 @@ tell agent input from real user input, like kCGEventSourceUserData on macOS.
 from __future__ import annotations
 
 import ctypes
+import math
 import time
 from ctypes import wintypes
+from dataclasses import replace
 
 from .._win32 import OUR_TAG, ensure_dpi_aware
-from .events import OSEvent
+from .events import HeldState, OSEvent
+from .focus_win import bind_foreground, foreground
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
@@ -95,13 +98,19 @@ def _key_input(vk: int = 0, scan: int = 0, flags: int = 0) -> INPUT:
 
 
 def normalize_absolute(x: float, y: float, left: int, top: int, width: int, height: int) -> tuple[int, int]:
-    """Virtual-screen pixel -> SendInput ABSOLUTE 0..65535 coordinates."""
+    """Aim inside the requested pixel of the current physical desktop.
+
+    The frame maps to pixel centres (e.g. 1599.5). Mapping the first and
+    last *indices* to 0 and 65535 can send these into the next monitor.
+    Match the Windows client and refuse a stale point instead of clamping
+    it to whatever now lives at the edge.
+    """
 
     def axis(value: float, origin: int, span: int) -> int:
-        if span <= 1:
-            return 0
-        scaled = round((value - origin) * 65535 / (span - 1))
-        return max(0, min(65535, int(scaled)))
+        pixel = math.floor(value) - origin
+        if not (0 < span <= 65536 and 0 <= pixel < span):
+            raise ValueError("pointer outside the addressable Windows desktop")
+        return math.ceil((pixel + 0.5) * 65536 / span - 0.5)
 
     return axis(x, left, width), axis(y, top, height)
 
@@ -170,7 +179,28 @@ VK_NAMES.update(
 )
 
 EXTENDED_VKS = frozenset(
-    {0x2D, 0x2E, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x90, 0x2C, 0x91, 0x5B, 0x5C, 0xA3, 0xA5}
+    {
+        0x2D,
+        0x2E,
+        0x24,
+        0x23,
+        0x21,
+        0x22,
+        0x25,
+        0x26,
+        0x27,
+        0x28,
+        0x90,
+        0x2C,
+        0x91,
+        0x5B,
+        0x5C,
+        0xA3,
+        0xA5,
+        0xAD,
+        0xAE,
+        0xAF,
+    }
 )
 
 BUTTON_DOWN = {"left": MOUSEEVENTF_LEFTDOWN, "right": MOUSEEVENTF_RIGHTDOWN, "middle": MOUSEEVENTF_MIDDLEDOWN}
@@ -179,12 +209,42 @@ BUTTON_UP = {"left": MOUSEEVENTF_LEFTUP, "right": MOUSEEVENTF_RIGHTUP, "middle":
 
 class WindowsBackend:
     name = "sendinput"
+    # Same pacing as Windows Drive (clients/windows/src/keys.rs, #939).
+    # Bursts of accepted events can still lose text in Windows 11 Notepad.
+    type_gap_s = 0.015
 
     def __init__(self) -> None:
         ensure_dpi_aware()
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
         self._user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
         self._user32.SendInput.restype = wintypes.UINT
+        self._user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        self._user32.GetAsyncKeyState.restype = ctypes.c_short
+        bind_foreground(self._user32)
+
+    def prepare_command(self, events: list[OSEvent]) -> list[OSEvent]:
+        """Validate a whole line before pressing any modifier. Pace typing
+        by Unicode character, never between surrogate halves or CR and LF."""
+        for e in events:
+            if e.kind == "key_down" and e.key not in VK_NAMES:
+                raise ValueError(f"unavailable key on Windows: {e.key!r}")
+        if events and events[0].kind == "unicode":
+            self._typing_window = foreground(self._user32)
+            text = "".join(e.text or "" for e in events).replace("\r\n", "\n")
+            return [replace(events[0], text=ch) for ch in text]
+        return events
+
+    def input_error(self, e: OSEvent, held: HeldState) -> str | None:
+        """Never combine agent input with a user's held modifier. A line
+        of text must also stay in the window where typing started."""
+        if e.kind in {"key_up", "mouse_up"}:
+            return None
+        for key in ("shift", "rightshift", "control", "rightcontrol", "option", "rightoption", "cmd", "rightcmd"):
+            if key not in held.keys and self._user32.GetAsyncKeyState(VK_NAMES[key]) & 0x8000:
+                return "release Shift, Ctrl, Alt and Win before Freefall acts"
+        if e.kind == "unicode" and (not self._typing_window or foreground(self._user32) != self._typing_window):
+            return "typing interrupted: foreground window changed or unavailable"
+        return None
 
     def _dispatch(self, inputs: list[INPUT]) -> None:
         if not inputs:
@@ -193,6 +253,14 @@ class WindowsBackend:
         sent = self._user32.SendInput(len(inputs), array, ctypes.sizeof(INPUT))
         if sent != len(inputs):
             err = ctypes.get_last_error()
+            # A partial Unicode batch can end between a down and its up.
+            # The executor only knows about complete OSEvents. Try that
+            # one release, never the remainder of the rejected batch.
+            if 0 < sent < len(inputs):
+                last = inputs[sent - 1]
+                if last.type == INPUT_KEYBOARD and not last.ki.dwFlags & KEYEVENTF_KEYUP:
+                    up = _key_input(last.ki.wVk, last.ki.wScan, last.ki.dwFlags | KEYEVENTF_KEYUP)
+                    self._user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
             raise OSError(
                 err or 1,
                 f"SendInput failed ({sent}/{len(inputs)} events); the target window may be elevated (UIPI)",
@@ -228,7 +296,13 @@ class WindowsBackend:
             # Mouse down/up and scroll act at the cursor: position it first when
             # the event carries coordinates, matching QuartzBackend's placement.
             if e.x is not None and e.y is not None:
-                inputs += self._move_inputs(e.x, e.y)
+                try:
+                    inputs += self._move_inputs(e.x, e.y)
+                except ValueError:
+                    if e.kind != "mouse_up":
+                        raise
+                    # The desktop may have changed during a drag. A stale
+                    # destination must not prevent letting go.
             if e.kind == "mouse_down":
                 if e.button not in BUTTON_DOWN:
                     raise ValueError(f"unknown mouse button {e.button!r}")
@@ -270,7 +344,5 @@ class WindowsBackend:
                     inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
                     inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
             self._dispatch(inputs)
-            if inputs:
-                time.sleep(0.004)
             return
         raise ValueError(f"unknown event kind {e.kind}")

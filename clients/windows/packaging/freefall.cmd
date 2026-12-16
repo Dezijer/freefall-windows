@@ -1,5 +1,5 @@
 @echo off
-rem Freefall (the Start menu entry): start the bundled brain in its own window
+rem Freefall (console fallback): start the bundled brain in its own window
 rem unless one already answers, then ask for tasks and run each one with the
 rem Windows client in its default mode, dry-run: nothing is clicked or typed.
 rem No program of its own: cmd.exe runs this, and the brain runs through
@@ -9,7 +9,7 @@ title Freefall
 set "HERE=%~dp0"
 set "CLIENT=%HERE%bin\freefall-windows.exe"
 
-echo Windows preview: Freefall plans each task and shows what it would do.
+echo Console preview: Freefall plans each task and shows what it would do.
 echo It does not click or type yet.
 echo.
 

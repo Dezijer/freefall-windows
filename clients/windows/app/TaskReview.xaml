@@ -1,0 +1,23 @@
+<Window x:ClassModifier="internal" x:Class="Freefall.Desktop.TaskReview"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Review task" Width="480" SizeToContent="Height" WindowStartupLocation="CenterOwner"
+        Style="{StaticResource SurfaceWindow}" ResizeMode="NoResize">
+    <DockPanel Margin="24">
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button Content="Cancel" x:Name="Cancel" IsCancel="True" Margin="0,0,10,0"/>
+            <Button Content="Share and start" Style="{StaticResource Primary}" Click="Confirm"/>
+        </StackPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel>
+        <TextBlock Text="Share for this task?" FontSize="21" FontWeight="SemiBold"/>
+        <TextBox x:Name="Request" AutomationProperties.Name="Task" Margin="0,14,0,8" TextWrapping="Wrap" MaxHeight="110"
+                 IsReadOnly="True" VerticalScrollBarVisibility="Auto" Background="{DynamicResource Card}"/>
+        <TextBlock x:Name="Mode" FontWeight="SemiBold"/>
+        <TextBlock x:Name="Scope" Style="{StaticResource Hint}"/>
+        <TextBlock x:Name="Disclosure"/>
+        <TextBlock Text="Press Esc twice or click Stop to end sharing. If an administrator window has focus, switch to another window first." Style="{StaticResource Hint}"/>
+        </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

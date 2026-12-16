@@ -1,0 +1,41 @@
+<Window x:ClassModifier="internal" x:Class="Freefall.Desktop.HistoryWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Freefall History" Width="780" Height="520" MinWidth="540" MinHeight="330"
+        WindowStartupLocation="CenterOwner" Style="{StaticResource SurfaceWindow}">
+    <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="230"/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <DockPanel Background="{DynamicResource Sunken}" Margin="0">
+            <TextBlock Text="Search tasks" Margin="12,12,12,6" DockPanel.Dock="Top"/>
+            <TextBox x:Name="Query" TextChanged="Search" Margin="12,0,12,10" DockPanel.Dock="Top" AutomationProperties.Name="Search tasks"/>
+            <ListBox x:Name="Tasks" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource Ink}" SelectionChanged="Selected"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Recent tasks">
+                <ListBox.GroupStyle>
+                    <GroupStyle>
+                        <GroupStyle.HeaderTemplate>
+                            <DataTemplate><TextBlock Text="{Binding Name}" FontWeight="SemiBold" Margin="12,10,0,5"/></DataTemplate>
+                        </GroupStyle.HeaderTemplate>
+                    </GroupStyle>
+                </ListBox.GroupStyle>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Margin="8,4" Width="175">
+                            <TextBlock Text="{Binding Title}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding Detail}" FontSize="11"/>
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </DockPanel>
+        <DockPanel Grid.Column="1" Margin="20">
+            <TextBlock x:Name="Heading" Style="{StaticResource Title}" DockPanel.Dock="Top" MaxHeight="72"/>
+            <TextBlock x:Name="Meta" Style="{StaticResource Hint}" DockPanel.Dock="Top"/>
+            <WrapPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+                <Button Content="Replay in Dry-run" x:Name="Replay" Click="RunAgain"/>
+                <Button Content="Copy log" Margin="8,0,0,0" x:Name="Copy" Click="CopyLog"/>
+            </WrapPanel>
+            <TextBox x:Name="Log" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Padding="0,8"
+                     VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Task details"/>
+        </DockPanel>
+    </Grid>
+</Window>

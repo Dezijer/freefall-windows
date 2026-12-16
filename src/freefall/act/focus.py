@@ -11,11 +11,9 @@ from macOS 14 and may be declined for a process that is not an app with a
 main run loop (the CLI), so when the target is not read back in front the
 app is opened by its bundle id (`/usr/bin/open -b`) and read back again.
 
-macOS only. The frontmost app is read from LaunchServices (`lsappinfo`),
-which is always current: NSWorkspace's frontmostApplication is refreshed on
-the main run loop, which the CLI does not run, so it can be stale. Other
-platforms have no reader (`make_front_app` returns None): no target is
-recorded and keyboard lines go to whichever app has focus, as before.
+macOS reads the frontmost app from LaunchServices (`lsappinfo`) rather
+than NSWorkspace, which needs a main run loop. Windows records the exact
+window and its owner, not just the process (see focus_win.py).
 """
 
 from __future__ import annotations
@@ -24,7 +22,12 @@ import re
 import subprocess
 import sys
 import time
-from typing import Callable, Protocol
+from typing import Callable, Protocol, TypeVar
+
+from .focus_win import WindowTarget, WindowsFrontApp
+
+FocusTarget = int | WindowTarget
+_Target = TypeVar("_Target")
 
 LSAPPINFO = "/usr/bin/lsappinfo"
 OPEN = "/usr/bin/open"
@@ -40,20 +43,20 @@ _BUNDLE = re.compile(r'"CFBundleIdentifier"\s*=\s*"([A-Za-z0-9][A-Za-z0-9.\-]*)"
 _NAME = re.compile(r'"LSDisplayName"\s*=\s*"(.*)"\s*$', re.M)
 
 
-class FrontApp(Protocol):
-    def front_pid(self) -> int | None:
-        """The frontmost app's process id, None if it cannot be read."""
+class FrontApp(Protocol[_Target]):
+    def front_pid(self) -> _Target | None:
+        """Frontmost target (Mac PID or Windows window), None when unknown."""
 
-    def activate(self, pid: int) -> bool:
+    def activate(self, pid: _Target) -> bool:
         """Ask for the app with this pid to come to the front."""
 
-    def open_app(self, pid: int) -> bool:
+    def open_app(self, pid: _Target) -> bool:
         """Fallback: open the app with this pid by its bundle id."""
 
-    def bundle_id(self, pid: int) -> str | None:
+    def bundle_id(self, pid: _Target) -> str | None:
         """The app's bundle id, None if it cannot be read."""
 
-    def app_name(self, pid: int) -> str | None:
+    def app_name(self, pid: _Target) -> str | None:
         """The app's display name, None if it cannot be read."""
 
 
@@ -114,8 +117,8 @@ class MacFrontApp:
 
 
 def bring_to_front(
-    front: FrontApp,
-    pid: int,
+    front: FrontApp[_Target],
+    pid: _Target,
     timeout_s: float = REFOCUS_TIMEOUT_S,
     poll_s: float = REFOCUS_POLL_S,
     sleep: Callable[[float], None] = time.sleep,
@@ -142,4 +145,6 @@ def bring_to_front(
 
 
 def make_front_app() -> FrontApp | None:
+    if sys.platform == "win32":
+        return WindowsFrontApp()
     return MacFrontApp() if sys.platform == "darwin" else None

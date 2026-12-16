@@ -15,6 +15,7 @@ SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
 @pytest.mark.parametrize("original", [None, "-C debuginfo=2"])
 @pytest.mark.parametrize("outcome", ["success", "failure", "throw"])
 def test_msi_restores_rustflags(tmp_path, original, outcome):
+    (tmp_path / "LICENSE").write_text("test", encoding="ascii")
     script = tmp_path / SCRIPT
     script.parent.mkdir(parents=True)
     shutil.copyfile(Path(__file__).resolve().parents[1] / SCRIPT, script)
@@ -27,27 +28,34 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
     else:
         env["RUSTFLAGS"] = original
 
+    if original is None:
+        env.pop("CARGO_ENCODED_RUSTFLAGS", None)
+    else:
+        env["CARGO_ENCODED_RUSTFLAGS"] = "-C\x1fdebuginfo=1"
+
     command = r"""
     $ErrorActionPreference = 'Stop'
     $before = $env:RUSTFLAGS
+    $encoded = $env:CARGO_ENCODED_RUSTFLAGS
     function cargo {
-        $global:observed = $env:RUSTFLAGS
+        $global:observed = $env:CARGO_ENCODED_RUSTFLAGS
         if ($env:CARGO_OUTCOME -eq 'throw') { throw 'cannot start cargo' }
         $global:LASTEXITCODE = if ($env:CARGO_OUTCOME -eq 'failure') { 1 } else { 0 }
         $exe = Join-Path (Get-Location) 'clients\target\release\freefall-windows.exe'
         @{ reason = 'compiler-artifact'; target = @{ name = 'freefall-windows' }; executable = $exe } |
             ConvertTo-Json -Compress
     }
-    function Invoke-WebRequest { throw 'stopped before download' }
-    $expected = @{ success = 'stopped before download'; failure = 'cargo build failed'; throw = 'cannot start cargo' }
+    function dotnet { throw 'stopped before publish' }
+    $expected = @{ success = 'stopped before publish'; failure = 'cargo build failed'; throw = 'cannot start cargo' }
     try {
-        & .\clients\windows\packaging\build-msi.ps1 -PythonUrl offline -PythonSha256 ('0' * 64)
+        & .\clients\windows\packaging\build-msi.ps1 -ClientOnly
     } catch {
         if ($_.Exception.Message -ne $expected[$env:CARGO_OUTCOME]) { throw }
-        if ($observed -notlike '*--remap-path-prefix=*=freefall*--remap-path-prefix=*=cargo*') {
+        if (($observed -split [char]31).Length -ne 2 -or $observed -notlike '*--remap-path-prefix=*=freefall*--remap-path-prefix=*=cargo*') {
             throw 'missing remapping flags'
         }
         if ($before -cne $env:RUSTFLAGS) { throw 'RUSTFLAGS changed' }
+        if ($encoded -cne $env:CARGO_ENCODED_RUSTFLAGS) { throw 'CARGO_ENCODED_RUSTFLAGS changed' }
         exit 0
     }
     exit 1

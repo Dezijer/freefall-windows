@@ -287,7 +287,7 @@ jobs:
   msi:
     name: msi
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -295,6 +295,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          global-json-file: clients/windows/global.json
+      - name: Windows desktop tests
+        working-directory: clients/windows
+        run: dotnet run --project app.tests/Freefall.Shell.Tests.csproj -c Release
+      - name: Windows voice controller tests (no microphone)
+        working-directory: clients/windows
+        run: dotnet run --project voice.tests/Freefall.Voice.Tests.csproj -c Release
       - name: Rust toolchain (pinned)
         shell: bash
         run: |

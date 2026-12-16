@@ -62,7 +62,11 @@ class Executor:
         try:
             mapping = Mapping.for_frame(frame) if frame is not None else None
             res.events = plan_events(cmd, mapping, deepcopy(self.held))
+            if self.live and (prepare := getattr(self.backend, "prepare_command", None)):
+                res.events = prepare(res.events)
         except Exception as exc:
+            self.release_all()
+            res.events.clear()
             res.error = str(exc)
             return res
         try:
@@ -78,7 +82,8 @@ class Executor:
 
     async def _post_events(self, res: ExecResult) -> None:
         prev: OSEvent | None = None
-        count = self.user_event_count if self.live and res.command.verb == "type" else None
+        check = getattr(self.backend, "input_error", None) if self.live else None
+        count = self.user_event_count if self.live and (res.command.verb == "type" or check) else None
         before = count() if count is not None else 0
         posted = 0
         for index, ev in enumerate(res.events, 1):
@@ -90,13 +95,30 @@ class Executor:
                 continue
             if self.live and prev is not None and prev.kind == "mouse_move" and ev.kind == "mouse_down":
                 await asyncio.sleep(0.015)  # let the target see hover before the press
+            if (
+                self.live
+                and ev.kind == "unicode"
+                and prev is not None
+                and (gap := getattr(self.backend, "type_gap_s", 0))
+            ):
+                await asyncio.sleep(gap)
             if self.killswitch.stopped:
                 res.error = "stopped by kill switch"
                 break
-            self.backend.post(ev)
+            if count is not None and count() != before:
+                res.error = "typing interrupted by user input" if ev.kind == "unicode" else "interrupted by user input"
+                break
+            if check and (why := check(ev, self.held)):
+                res.error = why
+                break
+            try:
+                self.backend.post(ev)
+            except (ValueError, OSError) as exc:
+                res.error = str(exc)
+                break
             posted = index
             if self.live and ev.kind == "unicode":
-                # Backends pace each chunk synchronously. Let queued stops run
+                # Let queued stops run
                 # before the next chunk or a following command such as Enter.
                 await asyncio.sleep(0)
                 if self.killswitch.stopped:

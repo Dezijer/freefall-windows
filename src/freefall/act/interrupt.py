@@ -36,6 +36,7 @@ class UserInputMonitor:
         self._loop = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
+        self._stop_requested = threading.Event()
 
     # Exposed for tests: feed a synthetic event description.
     def handle(self, kind: str, keycode: int | None, tagged: bool, now: float | None = None) -> None:
@@ -64,11 +65,12 @@ class UserInputMonitor:
                 from .interrupt_win import run_hook
 
                 run_hook(self)
+                # GetMessageW can return WM_QUIT even when we did not
+                # request a stop. Never keep acting without Esc or takeover.
+                if not self._stop_requested.is_set() and not self.error:
+                    self.fail("Windows input monitor ended unexpectedly")
             except Exception as exc:
-                self.error = f"Windows input monitor failed: {exc}"
-                if self._ready.is_set():
-                    self.killswitch.trigger(self.error)
-                self._ready.set()
+                self.fail(f"Windows input monitor failed: {exc}")
             return
         self._run_quartz()
 
@@ -125,6 +127,18 @@ class UserInputMonitor:
         self._ready.set()
         Q.CFRunLoopRun()
 
+    def fail(self, reason: str) -> None:
+        """A failed startup is refused by the CLI. A lost active hook
+        must also stop the run and release held input immediately."""
+        if self.error:
+            return
+        self.error = reason
+        if self._ready.is_set():
+            self.killswitch.trigger(reason)
+            if self.on_kill:
+                self.on_kill()
+        self._ready.set()
+
     def start(self) -> "UserInputMonitor":
         self._thread = threading.Thread(target=self._run, name="freefall-input-tap", daemon=True)
         self._thread.start()
@@ -133,6 +147,7 @@ class UserInputMonitor:
         return self
 
     def stop(self) -> None:
+        self._stop_requested.set()
         if sys.platform == "win32":
             from .interrupt_win import stop_hook
 
