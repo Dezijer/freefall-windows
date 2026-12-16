@@ -11,6 +11,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../app/DesktopVoice.cs" Link="DesktopVoice.cs" />
+    <Compile Include="../app/PushToTalkGesture.cs" Link="PushToTalkGesture.cs" />
     <Compile Include="../app/DesktopVoice.Windows.cs" Link="DesktopVoice.Windows.cs"
              Condition="'$(TargetFramework)' == 'net8.0-windows'" />
   </ItemGroup>

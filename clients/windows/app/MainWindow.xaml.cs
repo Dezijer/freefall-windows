@@ -40,7 +40,7 @@ internal partial class MainWindow : Window, IDisposable
             _services = new DesktopServices();
             SourceInitialized += (_, _) =>
             {
-                _tray = new Tray(this, Reveal, () => { if (_modal == null) { Reveal(); Listen(); } }, Cancel, Exit);
+                _tray = new Tray(this, Reveal, CanListen, ListenFromShortcut, Cancel, Exit);
                 Reload();
             };
         }
@@ -85,7 +85,8 @@ internal partial class MainWindow : Window, IDisposable
         Recent();
         UpdateBusy();
         var notes = _tray?.Configure(_p) ?? "";
-        Shortcuts.Text = _tray?.TalkReady == true ? "Ctrl + Space to talk from any app" : "Click the mic to dictate a request.";
+        Shortcuts.Text = _tray?.TalkReady == true ? "Hold Ctrl + Space to talk. Release to put the text here."
+            : "Click the mic to dictate one phrase.";
         if (missing != null) notes += " " + missing;
         if (_unsaved) notes += " Settings could not be saved.";
         Warning.Text = notes.Trim();
@@ -206,7 +207,7 @@ internal partial class MainWindow : Window, IDisposable
         _time.Restart();
         _clock.Start();
         UpdateBusy();
-        State(listening ? "Listening" : "Connecting", "Hold");
+        State(listening ? "Opening mic" : "Connecting", "Hold");
     }
 
     private void End()
@@ -328,22 +329,53 @@ internal partial class MainWindow : Window, IDisposable
         }
     }
 
-    private void Dictate(object sender, RoutedEventArgs e) => Listen();
-    private async void Listen()
+    private bool CanListen() => _operation == null && _services != null && _modal == null && !_quitting;
+
+    private async void Dictate(object sender, RoutedEventArgs e)
     {
         if (_listening) { Cancel(); return; }
-        if (_operation != null || _services == null || _modal != null || _quitting) return;
-        Begin("Listening…", true);
+        await ListenAsync(default);
+    }
+
+    private Task ListenFromShortcut(CancellationToken released)
+    {
+        if (!CanListen()) return Task.CompletedTask;
+        Reveal();
+        return ListenAsync(released);
+    }
+
+    private async Task ListenAsync(CancellationToken released)
+    {
+        var services = _services;
+        if (services == null || !CanListen()) return;
+        Begin("Opening microphone…", true);
+        var session = _operation!;
+        using var finishing = released.Register(() => Dispatcher.InvokeAsync(() =>
+        {
+            if (_operation != session || session.IsCancellationRequested) return;
+            CurrentTask.Text = "Finishing dictation…";
+            State("Finishing", "Hold");
+        }));
         try
         {
-            var text = await _services.ListenAsync(_operation!.Token);
-            _operation.Token.ThrowIfCancellationRequested();
-            Draft.Text = (Draft.Text + " " + text).Trim();
+            var text = await services.ListenAsync(session.Token, released, () => Dispatcher.InvokeAsync(() =>
+            {
+                if (_operation != session || session.IsCancellationRequested || released.IsCancellationRequested) return;
+                CurrentTask.Text = released.CanBeCanceled ? "Release Ctrl + Space to finish" : "Listening to one phrase…";
+                State("Listening", "Hold");
+            }));
+            session.Token.ThrowIfCancellationRequested();
+            // Turn only the local transcript into an editable draft. No
+            // provider, screen or input session starts on release.
+            string draft = (Draft.Text + " " + text).Trim();
+            if (draft.Length > Draft.MaxLength)
+                throw new InvalidOperationException("Shorten your draft before dictating more.");
+            Draft.Text = draft;
             Draft.CaretIndex = Draft.Text.Length;
-            State("Ready", "Landed"); // dictation never submits
+            State("Ready to review", "Landed");
         }
         catch (OperationCanceledException) { State("Stopped", "Hold"); }
-        catch (Exception ex) { State("Mic unavailable", "Error"); Result("What happened", ex.Message); }
+        catch (Exception ex) { State("Dictation stopped", "Error"); Result("What happened", ex.Message); }
         finally { End(); }
     }
 

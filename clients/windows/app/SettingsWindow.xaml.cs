@@ -60,7 +60,14 @@ internal partial class SettingsWindow : Window
         if (index < 0) return;
         PaneTitle.Text = Sections[index];
         for (int n = 0; n < Pages.Children.Count; n++)
+        {
             Pages.Children[n].Visibility = index == n ? Visibility.Visible : Visibility.Collapsed;
+            // The row is a logical ListBox child, not the generated item
+            // container. Bind its text to the same palette as the selection.
+            if (Sidebar.Items[n] is StackPanel row)
+                row.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty,
+                    index == n ? "ActionText" : "Ink");
+        }
         Scroll.ScrollToHome();
     }
 

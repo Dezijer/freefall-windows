@@ -13,7 +13,7 @@ internal sealed partial class DesktopVoice
 {
     public DesktopVoice() : this(DictateAsync, ReadAloud, TimeSpan.FromSeconds(20)) { }
 
-    private static Task<string> DictateAsync(CancellationToken token)
+    private static Task<string> DictateAsync(CancellationToken token, CancellationToken released, Action? onListening)
     {
         // SAPI Automation dispatches recognition events via a COM apartment.
         // Pump only this private STA, never a nested loop on the UI thread.
@@ -23,7 +23,7 @@ internal sealed partial class DesktopVoice
             try
             {
                 string text;
-                try { text = Capture(token); }
+                try { text = Capture(token, released, onListening); }
                 finally { Dispatcher.CurrentDispatcher.InvokeShutdown(); }
                 done.TrySetResult(text);
             }
@@ -41,11 +41,14 @@ internal sealed partial class DesktopVoice
 
     // _ISpeechRecoContextEvents and DISPID_SpeechRecoContextEvents (sapi.h).
     private static readonly Guid RecoEvents = new("7B8FCB42-0E9D-4F00-A048-7B04D6179D3D");
-    private const int EndStream = 2, Recognition = 7, FalseRecognition = 11;
+    private const int StartStream = 1, EndStream = 2, Recognition = 7, FalseRecognition = 11;
 
-    private static string Capture(CancellationToken token)
+    private static string Capture(CancellationToken token, CancellationToken released, Action? onListening)
     {
         token.ThrowIfCancellationRequested();
+        if (released.IsCancellationRequested) return "";
+        bool hold = released.CanBeCanceled;
+        var dispatcher = Dispatcher.CurrentDispatcher;
         var frame = new DispatcherFrame();
         using var wake = token.Register(() => frame.Continue = false);
         using var com = new SapiObjects();
@@ -60,44 +63,79 @@ internal sealed partial class DesktopVoice
 
         object context = com.Keep((object)recognizer.CreateRecoContext());
         ((dynamic)context).RetainedAudio = 0; // SRAONone
+        ((dynamic)context).EventInterests = 16384 | 1 | 16 | 512; // stream start/end, final accepted/rejected
         dynamic grammar = com.Keep((object)((dynamic)context).CreateGrammar(1));
         grammar.DictationLoad("", 0);
-        string phrase = "";
+        var phrases = new List<string>();
         Exception? failure = null;
+        Action<int, object> started = (_, _) =>
+        {
+            if (frame.Continue && !token.IsCancellationRequested && !released.IsCancellationRequested)
+                BestEffort(() => onListening?.Invoke());
+        };
         Action<int, object, int, object> recognized = (_, _, _, result) =>
         {
             if (!frame.Continue) return;
             try
             {
                 dynamic info = com.Keep((object)((dynamic)result).PhraseInfo);
-                phrase = (string)info.GetText(0, -1, true);
+                string text = ((string)info.GetText(0, -1, true)).Trim();
+                if (text.Length != 0) phrases.Add(text);
+                if (!hold) frame.Continue = false;
             }
-            catch (Exception error) { failure = error; }
-            finally { frame.Continue = false; }
+            catch (Exception error) { failure = error; frame.Continue = false; }
         };
         // A rejected phrase may still contain text. Never return that guess.
-        Action<int, object, object> rejected = (_, _, _) => frame.Continue = false;
+        Action<int, object, object> rejected = (_, _, _) => { if (!hold) frame.Continue = false; };
         Action<int, object, bool> ended = (_, _, _) => frame.Continue = false;
+
+        // As in System.Speech's RecognizeAsyncStop, SRSInactive closes the
+        // input and lets SAPI finish buffered audio. Do it on the recognizer's
+        // apartment. Wait for EndStream (bounded) before returning the draft.
+        var drain = new DispatcherTimer(DispatcherPriority.Send, dispatcher)
+        {
+            Interval = TimeSpan.FromSeconds(2)
+        };
+        drain.Tick += (_, _) => frame.Continue = false;
+        using var finish = released.Register(() => dispatcher.BeginInvoke(DispatcherPriority.Send, (Action)(() =>
+        {
+            if (!frame.Continue || token.IsCancellationRequested) return;
+            try
+            {
+                recognizer.State = 0; // SRSInactive, without purging
+                if (frame.Continue) drain.Start();
+            }
+            catch (Exception error) { failure = error; frame.Continue = false; }
+        })));
+
         try
         {
+            ComEventsHelper.Combine(context, RecoEvents, StartStream, started);
             ComEventsHelper.Combine(context, RecoEvents, EndStream, ended);
             ComEventsHelper.Combine(context, RecoEvents, Recognition, recognized);
             ComEventsHelper.Combine(context, RecoEvents, FalseRecognition, rejected);
             token.ThrowIfCancellationRequested();
+            if (released.IsCancellationRequested) return "";
             recognizer.AudioInput = input;
             token.ThrowIfCancellationRequested();
-            grammar.DictationSetState(3); // SGDSActiveWithAutoPause
+            if (released.IsCancellationRequested) return "";
+            grammar.DictationSetState(hold ? 1 : 3); // SGDSActive or SGDSActiveWithAutoPause
             Dispatcher.PushFrame(frame);
             token.ThrowIfCancellationRequested();
             if (failure != null) throw new InvalidOperationException("Speech recognition failed.", failure);
-            return phrase;
+            return string.Join(" ", phrases);
         }
         finally
         {
+            // Native events can be delivered during teardown. Do not reenter
+            // the graceful-stop callback once the frame has ended.
+            frame.Continue = false;
+            drain.Stop();
             // Stop capture and purge buffered audio before completing the task,
             // even if activation failed partway through or the device vanished.
             BestEffort(() => recognizer.State = 3); // SRSInactiveWithPurge
             BestEffort(() => grammar.DictationSetState(0));
+            BestEffort(() => ComEventsHelper.Remove(context, RecoEvents, StartStream, started));
             BestEffort(() => ComEventsHelper.Remove(context, RecoEvents, EndStream, ended));
             BestEffort(() => ComEventsHelper.Remove(context, RecoEvents, Recognition, recognized));
             BestEffort(() => ComEventsHelper.Remove(context, RecoEvents, FalseRecognition, rejected));

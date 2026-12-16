@@ -109,8 +109,8 @@
                         <Border Style="{StaticResource Box}">
                             <StackPanel>
                                 <TextBlock Text="Speech to text" Style="{StaticResource Title}"/>
-                                <TextBlock Text="Use your installed Windows speech recognizer to dictate one request. Review the words before sending. You can always type instead." Style="{StaticResource Hint}"/>
-                                <CheckBox x:Name="TalkKey" Content="Ctrl + Space to talk from any app"/>
+                                <TextBlock Text="Windows recognizes your speech locally. Release the shortcut to finish, then review the draft. Nothing is sent until you submit. You can always type instead." Style="{StaticResource Hint}"/>
+                                <CheckBox x:Name="TalkKey" Content="Hold Ctrl + Space to dictate from any app"/>
                                 <TextBlock Text="Leave this off if another app or your keyboard layout uses that shortcut." Style="{StaticResource Hint}"/>
                             </StackPanel>
                         </Border>

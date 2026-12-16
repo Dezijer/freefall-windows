@@ -17,7 +17,8 @@ internal sealed class DesktopServices : IDisposable
     private readonly CancellationTokenSource shutdown = new();
     private bool busy;
 
-    public Task<string> ListenAsync(CancellationToken cancellation) => voice.ListenAsync(cancellation);
+    public Task<string> ListenAsync(CancellationToken cancellation, CancellationToken released, Action onListening)
+        => voice.ListenAsync(cancellation, released, onListening);
     public void Stop() => voice.Stop();
 
     public async Task RunAsync(RunRequest request, IProgress<RunUpdate> progress, CancellationToken cancellation)

@@ -48,7 +48,7 @@
                     </Border.Style>
                     <DockPanel Margin="5,0">
                         <Button x:Name="Talk" Click="Dictate" Width="28" Height="28" MinHeight="28"
-                                Padding="0" Style="{StaticResource Link}" AutomationProperties.Name="Talk" ToolTip="Dictate one request">
+                                Padding="0" Style="{StaticResource Link}" AutomationProperties.Name="Dictate one phrase" ToolTip="Dictate one phrase. Click again to cancel.">
                             <Grid>
                                 <Ellipse Stroke="{DynamicResource Canopy}" Width="26" Height="26"/>
                                 <TextBlock Text="&#xE720;" FontFamily="Segoe MDL2 Assets" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"

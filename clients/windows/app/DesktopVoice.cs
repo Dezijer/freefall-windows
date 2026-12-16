@@ -6,13 +6,13 @@ using System.Threading.Tasks;
 namespace Freefall.Desktop;
 
 /// <summary>
-/// Explicit, single-phrase dictation and optional spoken replies. There is no
+/// Explicit dictation and optional spoken replies. There is no
 /// shared recognizer, always-on session, audio file or network fallback.
 /// </summary>
 internal sealed partial class DesktopVoice : IDisposable
 {
     private readonly object _gate = new();
-    private readonly Func<CancellationToken, Task<string>> _listen;
+    private readonly Func<CancellationToken, CancellationToken, Action?, Task<string>> _listen;
     private readonly Action<string, CancellationToken> _speak;
     private readonly TimeSpan _limit;
     private CancellationTokenSource? _listening;
@@ -21,7 +21,7 @@ internal sealed partial class DesktopVoice : IDisposable
     private bool _disposed;
 
     // The controller can be exercised without microphone or speaker access.
-    internal DesktopVoice(Func<CancellationToken, Task<string>> listen,
+    internal DesktopVoice(Func<CancellationToken, CancellationToken, Action?, Task<string>> listen,
         Action<string, CancellationToken> speak, TimeSpan limit)
     {
         _listen = listen;
@@ -29,7 +29,9 @@ internal sealed partial class DesktopVoice : IDisposable
         _limit = limit;
     }
 
-    public async Task<string> ListenAsync(CancellationToken cancellation)
+    // The optional release signal finishes recording; cancellation discards it.
+    public async Task<string> ListenAsync(CancellationToken cancellation, CancellationToken released = default,
+        Action? onListening = null)
     {
         cancellation.ThrowIfCancellationRequested();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -54,8 +56,12 @@ internal sealed partial class DesktopVoice : IDisposable
                 // Let the previous voice purge its output before opening the mic.
                 await quiet.WaitAsync(session.Token).ConfigureAwait(false);
                 session.Token.ThrowIfCancellationRequested();
-                text = await _listen(session.Token).ConfigureAwait(false);
+                if (released.IsCancellationRequested)
+                    throw new InvalidOperationException("Hold Ctrl + Space while you speak.");
+                text = await _listen(session.Token, released, onListening).ConfigureAwait(false);
                 session.Token.ThrowIfCancellationRequested();
+                if (released.CanBeCanceled && !released.IsCancellationRequested)
+                    throw new InvalidOperationException("Listening stopped before you released the keys. Try again.");
             }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested && !stop.IsCancellationRequested)
             {

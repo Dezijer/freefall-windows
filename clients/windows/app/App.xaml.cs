@@ -74,8 +74,30 @@ public partial class App : Application
             view.Measure(size);
             view.Arrange(new Rect(size));
             view.UpdateLayout();
+            // Rendering Content alone omits the Window chrome and its theme
+            // surface. Keep chrome out but include the real opaque backdrop so
+            // light text survives both dark and light preview applications.
+            var content = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            content.Render(view);
+            var frame = new DrawingVisual();
+            using (var dc = frame.RenderOpen())
+            {
+                dc.DrawRectangle(window.Background ?? SystemColors.WindowBrush, null, new Rect(size));
+                dc.DrawImage(content, new Rect(size));
+            }
             var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
-            bitmap.Render(view);
+            bitmap.Render(frame);
+            var pixels = new byte[width * height * 4];
+            bitmap.CopyPixels(pixels, width * 4, 0);
+            int changed = 0;
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                if (pixels[i + 3] != 255)
+                    throw new InvalidOperationException($"Missing window background: {name}");
+                if (pixels[i] != pixels[0] || pixels[i + 1] != pixels[1] || pixels[i + 2] != pixels[2])
+                    changed++;
+            }
+            if (changed < 256) throw new InvalidOperationException($"Empty window: {name}");
             if (folder == null) return;
             var png = new PngBitmapEncoder();
             png.Frames.Add(BitmapFrame.Create(bitmap));

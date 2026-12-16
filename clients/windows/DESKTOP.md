@@ -24,7 +24,11 @@ The port is **not a claim of feature or pixel parity**.
    shortcut may not reach the app; focus a normal window or use Stop.
    Closing the command window can leave Freefall available in the tray. Use
    **Quit** to exit. Open again with **Ctrl+Alt+Space**. The optional
-   **Ctrl+Space** voice shortcut requires a local Windows speech recognizer.
+   shortcut in Settings > Shortcuts uses an installed Windows desktop speech
+   recognizer. Hold **Ctrl+Space** to dictate and release either key to finish.
+   Review the draft and send it yourself. Press **Esc** in Freefall or choose
+   **Cancel dictation** from its tray to discard it. If the shortcut is taken,
+   click the microphone to dictate one phrase instead.
 
 ## What is shared
 
@@ -63,7 +67,7 @@ passed acceptance testing.
 | `FreefallCore/BrainLaunch.swift`, `FreefallClient/BrainProcess.swift`, `KeychainWrite.swift` | `app/DesktopSession.cs`, `app/LocalStore.cs`, `src/desktop.rs`, `src/freefall/desktop.py` (repository root): typed provider selection, DPAPI keys, owner-only startup | Windows DPAPI and actual provider/account acceptance, including ChatGPT account sign-in |
 | `FreefallClient/Capture.swift`, `Elements.swift`, `Executor.swift`, `InputTap.swift` | `src/win` and shared Rust core: WGC, UI Automation, Private mode, Guide, dry run, app-bound Background, user stop | Real app/monitor combinations. Drive stays off pending explicit foreground consent and Windows input-release tests |
 | `FreefallClient/UI/BuddyViews.swift`, `Theme.swift`, `Flight.swift` | `app/BuddyWindow.cs`: floating marker, state colors, click-through, capture exclusion, lifted cubic-eased flight | Compare motion, high contrast and mixed-DPI, add drawing tools from `DrawOverlay.swift` |
-| `FreefallClient/Audio.swift`, `Speech.swift`, `LiveSupport.swift` | `app/DesktopVoice*.cs`: one phrase through Windows SAPI, optional spoken answers, interruption | True hold-to-talk, real-time streaming, interruption while streaming, voice device selection |
+| `FreefallClient/Audio.swift`, `Speech.swift`, `LiveSupport.swift` | `app/DesktopVoice*.cs`: hold-to-talk and one-phrase button through Windows SAPI, optional spoken answers | Verify physical hotkey and audio. Real-time model audio and voice device selection are not implemented |
 | `FreefallCore/Safety.swift`, `FreefallClient/ClientSession.swift` | `app/DesktopServices.cs` and `../core/src/session.rs`: one-time prompts and local safety checks | Test actual popup expiration, refusal and Esc during active sessions |
 
 ## Build
@@ -94,7 +98,11 @@ Python runtime: it is a build check, not a complete distributable.
 - In a Windows test VM, use `tests/e2e_windows.rs` against its own fixture.
   Verify no password values, no capture outside the target, reference
   resolution, target-window closure, Esc twice and release of held input.
-  Test microphone denied, no language pack, a canceled phrase and speech Stop.
+  Test microphone denied, missing speech language, a canceled phrase and
+  speech Stop. Verify Ctrl+Space does nothing when disabled or in a dialog,
+  leaves editable text on release when enabled, and leaves the draft alone
+  on cancellation. Confirm Windows' microphone indicator goes away after
+  release and test when Ctrl+Space is already used by another app.
 - Test that exiting the UI ends both children; check that a new task does not
   reuse a model key, screen scope or provider consent from a different account.
 

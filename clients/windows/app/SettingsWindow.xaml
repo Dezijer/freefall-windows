@@ -60,7 +60,7 @@
                         <Border Style="{StaticResource Box}">
                             <StackPanel>
                                 <TextBlock Text="Windows speech" Style="{StaticResource Title}"/>
-                                <TextBlock Style="{StaticResource Hint}" Text="The mic button starts one utterance with the installed Windows recognizer. Review and edit the text before sending."/>
+                                <TextBlock Style="{StaticResource Hint}" Text="The mic button starts one phrase with the installed Windows recognizer. Enable hold-to-talk in Shortcuts. Microphone audio stays on this PC. Dictation only fills in the draft."/>
                                 <CheckBox x:Name="Speak" Content="Also speak replies"/>
                                 <TextBlock Text="Uses a Windows voice. Written answers are always shown." Style="{StaticResource Hint}"/>
                             </StackPanel>
@@ -85,9 +85,9 @@
                     <StackPanel>
                         <Border Style="{StaticResource Box}">
                             <StackPanel>
-                                <CheckBox x:Name="TalkKey" Content="Ctrl + Space to talk"/>
+                                <CheckBox x:Name="TalkKey" Content="Hold Ctrl + Space to dictate from any app"/>
                                 <CheckBox x:Name="OpenKey" Content="Ctrl + Alt + Space to open Freefall"/>
-                                <TextBlock Text="You can always use the Freefall icon in the notification area. If a shortcut is already in use, the command box will tell you." Style="{StaticResource Hint}"/>
+                                <TextBlock Text="Release either key to finish dictating. Your draft is not sent. If the shortcut is already in use, click the mic instead." Style="{StaticResource Hint}"/>
                                 <TextBlock Text="Esc twice stops the current task. This cannot be turned off." Style="{StaticResource Hint}"/>
                             </StackPanel>
                         </Border>
