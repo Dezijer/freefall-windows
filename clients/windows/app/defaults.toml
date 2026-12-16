@@ -1,0 +1,5 @@
+# Installed desktop profile. A task never searches a user or working
+# directory for an alternate provider URL, safety settings or instruction.
+confirmations = true
+app_notes = false
+log_sessions = false

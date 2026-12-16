@@ -19,7 +19,7 @@ from typing import Callable, TextIO, Protocol
 
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
-from ..act.focus import FrontApp, bring_to_front
+from ..act.focus import FocusTarget, FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
@@ -405,10 +405,10 @@ class Brain:
         # (`_retarget`). Until a keyboard line has been refocused,
         # `_refocus_due` is set.
         self._refocus_due = False
-        self._refocus_target: int | None = None
-        self._answered_in: int | None = None
+        self._refocus_target: FocusTarget | None = None
+        self._answered_in: FocusTarget | None = None
         # The target this line was refocused to; re-read right before the send.
-        self._send_to: int | None = None
+        self._send_to: FocusTarget | None = None
         # An approved click left the app the user answered in (the terminal)
         # in front for the whole retarget wait: the app it brings, if any,
         # is not known yet. The next keyboard line adopts an app that is
@@ -1107,7 +1107,7 @@ class Brain:
             self._answered_in = await asyncio.to_thread(self.front_app.front_pid)
         return ok
 
-    async def _ask_to_adopt(self, cmd: Command, pid: int) -> str | None:
+    async def _ask_to_adopt(self, cmd: Command, pid: FocusTarget) -> str | None:
         """A click is pending and an app that is neither the old target nor
         the terminal is in front: it may be the app the click brought, or one
         that came forward on its own (a Gatekeeper or update dialog). Ask the
@@ -1254,7 +1254,7 @@ class Brain:
             self._target_pending = True
             self._log("refocus", line=cmd.verb, result=result)
 
-    def _front_after_line(self) -> int | None:
+    def _front_after_line(self) -> FocusTarget | None:
         assert self.front_app is not None
         front = None
         for i in range(max(1, round(RETARGET_WAIT_S / RETARGET_POLL_S))):
@@ -1385,6 +1385,9 @@ class Brain:
             self._skip_stopped(cmd, timing, held)
             return
         refocus_error = refocus_error or await self._still_in_front(cmd)
+        if self._stopping():  # the user can intervene during the last OS read, too
+            self._skip_stopped(cmd, timing, held)
+            return
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
         seq0 = getattr(self.ring, "seq", None)
         if refocus_error:
@@ -1422,6 +1425,9 @@ class Brain:
                 return
             elif refocus_error := await self._still_in_front(cmd):
                 res = ExecResult(cmd, error=refocus_error)
+            elif self._stopping():
+                self._skip_stopped(cmd, timing, held)
+                return
             else:
                 res = await self.executor.execute(cmd, frame)
                 if res.error == STOPPED_BEFORE_SEND:
@@ -2116,7 +2122,7 @@ class Brain:
 
     async def front_bundle(self) -> str | None:
         """Bundle id of the app keyboard lines go to now, for the gate's
-        editor exemption (EDITOR_APPS); None when unknown. Here the macOS
+        editor exemption (EDITOR_APPS); None when unknown. Here the live
         CLI's own reading: the app in front, and the app a refocus would
         bring back when one is recorded, only when both are the same app."""
         if self.front_app is None or self.cfg.app_client:
@@ -2227,6 +2233,11 @@ class Brain:
                 self.tasks.activate(self.note_task_id)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
+            if resolve_platform(self.cfg.platform) == "windows":
+                return RunResult(
+                    "error",
+                    error="no frames captured. Check that the desktop is unlocked and the shared window or display is visible.",
+                )
             return RunResult(
                 "error",
                 error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",

@@ -7,18 +7,32 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Dezijer/freefall-windows/actions/workflows/ci.yml"><img src="https://github.com/Dezijer/freefall-windows/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
+  <img src="https://img.shields.io/badge/Windows-x64-blue" alt="Windows x64">
 </p>
 
-<p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
+# Freefall for Windows
 
-<p align="center">
-  <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
-</p>
+A native Windows desktop client for [Freefall](https://github.com/walidboulanouar/freefall).
+Use the tray or press **Ctrl+Alt+Space** to enter a request. Dictate a phrase,
+review it, then choose whether to share one app or the primary display. A
+local, scripted **Demo** is the default: no microphone, API key, screen capture
+or real input is required to try it.
 
-Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+**Development build, x64.** This branch adds a WPF application and does not
+point at an upstream installer: the old console preview does not contain this UI.
+
+- [Windows setup, feature comparison and manual checks](clients/windows/DESKTOP.md)
+- [Build the MSI, console reference and diagnostics](clients/windows/README.md)
+- [MIT license and attribution](LICENSE)
+
+The Windows client supports Guide, dry runs and Background in a selected
+application. It does not enable unrestricted Drive or continuous Live voice.
+The sections below describe the **upstream macOS application**, not the
+current Windows feature set.
+
+## Upstream macOS application
 
 ## Install
 

@@ -50,16 +50,17 @@ def test_key_map_covers_shared_key_names():
     assert W.VK_NAMES["escape"] == 0x1B and W.VK_NAMES["return"] == 0x0D
 
 
-def test_normalize_absolute_handles_multi_monitor_and_clamps():
+def test_normalize_absolute_hits_the_requested_pixel_across_monitors():
     from freefall.act.windows import normalize_absolute
 
-    assert normalize_absolute(0, 0, 0, 0, 1920, 1080) == (0, 0)
-    assert normalize_absolute(1919, 1079, 0, 0, 1920, 1080) == (65535, 65535)
-    assert normalize_absolute(0, 0, -1920, -200, 3200, 1280) == (
-        round(1920 * 65535 / 3199),
-        round(200 * 65535 / 1279),
-    )
-    assert normalize_absolute(-9999, 9999, 0, 0, 1920, 1080) == (0, 65535)
+    for width in (1, 1280, 1920, 3840, 5120, 65536):
+        for pixel in range(width):
+            nx, ny = normalize_absolute(pixel + 0.5 - 1920, -0.5, -1920, -200, width, 1280)
+            assert 0 <= nx < 65536 and nx * width // 65536 == pixel
+            assert ny * 1280 // 65536 == 199
+    for x, width in [(-0.5, 1920), (1920, 1920), (0, 0), (0, 65537)]:
+        with pytest.raises(ValueError, match="outside"):
+            normalize_absolute(x, 0, 0, 0, width, 1080)
 
 
 def test_mouse_move_is_absolute_virtual_desk_and_tagged(backend):
@@ -73,8 +74,8 @@ def test_mouse_move_is_absolute_virtual_desk_and_tagged(backend):
     inp = sent[0][0]
     assert inp.type == W.INPUT_MOUSE
     assert inp.mi.dwFlags == (W.MOUSEEVENTF_MOVE | W.MOUSEEVENTF_ABSOLUTE | W.MOUSEEVENTF_VIRTUALDESK)
-    assert inp.mi.dx == round(959.5 * 65535 / 1919)
-    assert inp.mi.dy == round(539.5 * 65535 / 1079)
+    assert inp.mi.dx * 1920 // 65536 == 959
+    assert inp.mi.dy * 1080 // 65536 == 539
     assert inp.mi.dwExtraInfo == OUR_TAG
 
 

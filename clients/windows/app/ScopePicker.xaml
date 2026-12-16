@@ -1,0 +1,23 @@
+<UserControl x:ClassModifier="internal" x:Class="Freefall.Desktop.ScopePicker" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <StackPanel>
+        <Border Style="{StaticResource Box}" BorderBrush="{DynamicResource Action}" BorderThickness="4,0,0,0">
+            <TextBlock x:Name="Disclosure" FontSize="15" TextWrapping="Wrap"/>
+        </Border>
+        <StackPanel x:Name="Controls">
+            <TextBlock Text="Share" FontWeight="SemiBold" Margin="0,10,0,6"/>
+            <Border Background="{DynamicResource Sunken}" CornerRadius="9" Padding="2">
+                <UniformGrid Columns="2">
+                    <RadioButton x:Name="Whole" Content="Whole screen" Style="{StaticResource Segment}" Checked="Change"/>
+                    <RadioButton x:Name="Private" Content="Private mode: one app" Style="{StaticResource Segment}" Checked="Change"/>
+                </UniformGrid>
+            </Border>
+            <StackPanel x:Name="TargetRow" Margin="0,12,0,0">
+                <TextBlock Text="App to share" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                <ComboBox x:Name="Target" IsEditable="True" IsTextSearchEnabled="False"
+                          AutomationProperties.Name="App to share in Private mode" DropDownOpened="RefreshApps"/>
+                <TextBlock Style="{StaticResource Hint}" Text="Choose a running app or enter its executable name, for example notepad. Windows Terminal cannot be shared."/>
+            </StackPanel>
+        </StackPanel>
+    </StackPanel>
+</UserControl>

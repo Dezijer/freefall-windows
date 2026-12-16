@@ -1,4 +1,4 @@
-"""Exercise the MSI staging step without a toolchain or downloads."""
+"""Exercise the MSI client stage without a compiler, downloads or Windows."""
 
 import os
 import shutil
@@ -12,15 +12,30 @@ SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
 
 
 @pytest.mark.skipif(sys.platform != "win32" and not shutil.which("pwsh"), reason="needs PowerShell")
-@pytest.mark.parametrize("checkout", ["plain", "build[2026]"])
-def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
+@pytest.mark.parametrize(
+    ("checkout", "problem", "expected"),
+    [
+        ("plain", "", ""),
+        ("work [2026]", "", ""),
+        ("missing", "missing", "expected one Windows client from cargo, got 0"),
+        ("duplicate", "duplicate", "expected one Windows client from cargo, got 2"),
+        ("failed", "failed", "dotnet publish failed"),
+        ("incomplete", "incomplete", "incomplete self-contained desktop: missing coreclr.dll"),
+    ],
+)
+def test_msi_uses_actual_artifacts_and_literal_paths(tmp_path, checkout, problem, expected):
     root = tmp_path / checkout
     script = root / SCRIPT
     script.parent.mkdir(parents=True)
     shutil.copyfile(Path(__file__).resolve().parents[1] / SCRIPT, script)
-    exe = root / "clients/target/release/freefall-windows.exe"
+    (root / "LICENSE").write_text("fixture", encoding="ascii")
+    # A previous local build at the old hard-coded location must not ship.
+    stale_exe = root / "clients/target/release/freefall-windows.exe"
+    stale_exe.parent.mkdir(parents=True)
+    stale_exe.write_bytes(b"wrong")
+    exe = tmp_path / "target [custom]/release/freefall-windows.exe"
     exe.parent.mkdir(parents=True)
-    exe.write_bytes(b"fixture")
+    exe.write_bytes(b"fresh")
     stage = script.parent / "out/stage"
     stage.mkdir(parents=True)
     stale = stage / "stale.txt"
@@ -30,26 +45,47 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     $ErrorActionPreference = 'Stop'
     function cargo {
         $global:LASTEXITCODE = 0
-        $exe = Join-Path $env:CHECKOUT 'clients\target\release\freefall-windows.exe'
-        @{ reason = 'compiler-artifact'; target = @{ name = 'freefall-windows' }; executable = $exe } |
+        if ($args -notcontains '--message-format=json-render-diagnostics') { throw 'no cargo JSON request' }
+        if ($args -notcontains '--locked') { throw 'missing lock' }
+        '{"reason":"compiler-artifact","target":{"name":"unrelated"},"executable":null}'
+        $msg = @{reason='compiler-artifact'; target=@{name='freefall-windows'}; executable=$env:CLIENT} |
             ConvertTo-Json -Compress
+        if ($env:PROBLEM -ne 'missing') { $msg }
+        if ($env:PROBLEM -eq 'duplicate') { $msg }
+        '{"reason":"build-finished","success":true}'
     }
-    function Invoke-WebRequest { throw 'stopped before download' }
+    function dotnet {
+        $global:LASTEXITCODE = if ($env:PROBLEM -eq 'failed') { 1 } else { 0 }
+        if ($args[0] -ne 'publish' -or $args -notcontains 'win-x64') { throw 'wrong publish target' }
+        $dir = $args[$args.IndexOf('--output') + 1]
+        [IO.Directory]::CreateDirectory($dir) | Out-Null
+        foreach ($name in 'Freefall.Desktop.exe', 'Freefall.Desktop.dll', 'Freefall.Desktop.runtimeconfig.json',
+            'Freefall.Desktop.deps.json', 'defaults.toml', 'coreclr.dll', 'hostfxr.dll', 'PresentationFramework.dll') {
+            if ($env:PROBLEM -eq 'incomplete' -and $name -eq 'coreclr.dll') { continue }
+            [IO.File]::WriteAllText((Join-Path $dir $name), 'desktop')
+        }
+    }
+    function Invoke-WebRequest { throw 'client-only build tried to download Python' }
+    $script = Join-Path $env:CHECKOUT 'clients\windows\packaging\build-msi.ps1'
+    $before = (Get-Location).Path
     try {
-        $script = Join-Path $env:CHECKOUT 'clients\windows\packaging\build-msi.ps1'
-        & $script -PythonUrl offline -PythonSha256 ('0' * 64)
+        & $script -ClientOnly
+        if ($env:EXPECTED) { throw 'invalid build succeeded' }
     } catch {
-        if ($_.Exception.Message -ne 'stopped before download') { throw }
-        exit 0
+        if (-not $env:EXPECTED -or $_.Exception.Message -ne $env:EXPECTED) { throw }
     }
-    exit 1
+    if ($before -ne (Get-Location).Path) { throw 'working directory changed' }
+    exit 0
     """
     subprocess.run(
         [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
         cwd=tmp_path,
-        env={**os.environ, "CHECKOUT": str(root)},
+        env={**os.environ, "CHECKOUT": str(root), "CLIENT": str(exe), "PROBLEM": problem, "EXPECTED": expected},
         check=True,
         timeout=30,
     )
     assert not stale.exists()
-    assert (stage / "bin" / exe.name).read_bytes() == b"fixture"
+    if not problem:
+        assert (stage / "bin" / exe.name).read_bytes() == b"fresh"
+        assert (stage / "desktop/Freefall.Desktop.exe").read_bytes() == b"desktop"
+        assert not list(stage.parent.glob("*.msi"))

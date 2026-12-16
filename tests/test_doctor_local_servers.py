@@ -44,5 +44,13 @@ def test_local_servers_loopback_does_not_hit_proxy(monkeypatch):
             )
         )
     )
-    assert seen_trust_env == [False, True]
+    # No remote client for a local probe, even if HTTP(S)_PROXY or ALL_PROXY
+    # is set to a proxy whose optional transport is not installed.
+    assert seen_trust_env == [False]
     assert all(not msg.startswith("reachable") for msg in status.values())
+
+    seen_trust_env.clear()
+    cfg = Config()
+    cfg.base_urls["lmstudio"] = "https://example.invalid/v1"
+    asyncio.run(_local_servers(cfg, transport=httpx.MockTransport(lambda request: httpx.Response(503))))
+    assert seen_trust_env == [False, True]  # still honour proxy settings outside loopback

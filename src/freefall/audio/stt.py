@@ -31,6 +31,7 @@ from typing import Protocol
 import httpx
 
 from ..config import Config, split_spec
+from ..platforms import local_platform
 from ..providers._http import _safe_error_text, client
 from .local_speech import LocalSpeechError, LocalTranscription, is_local
 
@@ -228,16 +229,16 @@ def loopback_url(url: str) -> str:
     off the Mac."""
     try:
         u = httpx.URL(url)
-    except Exception as exc:
-        raise LocalURLError(f"bad local speech-to-text URL {url!r}") from exc
+    except Exception:
+        raise LocalURLError("bad local speech-to-text URL") from None
     if u.scheme not in {"http", "https"} or not u.host:
-        raise LocalURLError(f"local speech-to-text URL must be http://127.0.0.1:PORT/v1, got {url!r}")
+        raise LocalURLError("local speech-to-text URL must be http://127.0.0.1:PORT/v1")
     try:
         ok = ipaddress.ip_address(u.host).is_loopback
     except ValueError:
         ok = False
     if not ok:
-        raise LocalURLError(f"local speech-to-text must listen on 127.0.0.1 (this Mac only), got host {u.host!r}")
+        raise LocalURLError(f"local speech-to-text must listen on 127.0.0.1 (this computer only), got host {u.host!r}")
     if u.userinfo:
         raise LocalURLError("local speech-to-text URL must not carry a user name or password")
     return str(u).rstrip("/")
@@ -279,11 +280,15 @@ class LocalWhisper(OpenAITranscription):
             # shows; brain.log gets the detail. Only the loopback host and
             # port are named, never the URL's path or query.
             where = httpx.URL(self.base_url).netloc.decode("ascii")
+            hint = (
+                "Start the local Whisper server on this PC, use text input, or see Settings > Voice for Windows speech."
+                if local_platform() == "windows"
+                else "Start it as in the README section Voice that stays on your Mac, pick a speech model on this Mac, "
+                "or turn off Voice stays on this Mac in Settings > Voice."
+            )
             raise LocalSpeechError(
                 "No local Whisper server. See Settings.",
-                f"No local Whisper server answers at {where} ({type(exc).__name__}). Start it as in "
-                "the README section Voice that stays on your Mac, pick a speech model on this Mac, or turn off Voice stays on this Mac "
-                "in Settings > Voice.",
+                f"No local Whisper server answers at {where} ({type(exc).__name__}). {hint}",
             ) from exc
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.is_redirect or 300 <= resp.status_code < 400:
@@ -323,7 +328,7 @@ async def probe_local(base_url: str, timeout_s: float = 1.0) -> str:
             except httpx.TransportError:
                 return f"not running ({base})"
             if r.is_redirect:
-                return f"REFUSED: {url} redirects elsewhere"
+                return "REFUSED: local speech-to-text URL redirects elsewhere"
             if r.status_code < 400:
                 return f"answers at {base}"
     return f"answers at {base} (HTTP {r.status_code} on GET; transcription not checked)"

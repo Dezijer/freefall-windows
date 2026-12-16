@@ -1,6 +1,14 @@
 # Freefall for Windows
 
-The Windows client: the shared Rust core (`../core`) plus real Windows
+Start **Freefall** from the Start menu, or open `desktop\Freefall.Desktop.exe`
+in a fully extracted build. The graphical client uses WPF, Windows speech,
+per-user DPAPI storage, and the Rust backends below. See
+[Desktop guide and macOS comparison](DESKTOP.md) for limitations and tests.
+The installer is for Windows x64; run the app as a normal user.
+
+## Console client
+
+The console client: the shared Rust core (`../core`) plus real Windows
 backends. One binary, `freefall-windows`, talks to the brain over the loopback
 WebSocket like the macOS app does.
 
@@ -95,16 +103,12 @@ appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
 twice into a stop while ignoring the agent's own tagged Esc.
 
-## What has never run on real Windows
+## Checks still required on Windows
 
-Everything under `src/win/`, the fixture app and `tests/e2e_windows.rs` have
-only been type-checked (`make check-windows`); there was no Windows machine
-and the `windows-latest` CI job is waiting on GitHub Actions billing. The
-first run there is the real test of: capture (monitor and per-window, the
-first-frame wait, resize handling), the WIC JPEG settings, the UIA cache
-request and pattern calls, posted background messages, SendInput, the hooks,
-the fixture's element numbering, and the MSI. The OS-neutral modules listed
-above are fully tested on macOS.
+Cross-compilation and simulated sessions do not validate a Windows desktop.
+Check the installed UI at multiple DPI settings, SAPI, DPAPI, WGC capture,
+UI Automation, background input, emergency stop and uninstall on a Windows
+runner. See [the test checklist](DESKTOP.md#verify-on-windows).
 
 ## Packaging
 
@@ -112,7 +116,7 @@ above are fully tested on macOS.
 the release client in `bin\` (added to PATH), the python.org Windows
 embeddable Python in `brain\python\` (version and SHA-256 pinned in the
 script), the brain and its dependencies next to it, `freefall-brain.cmd`
-to start it on loopback, and `freefall.cmd`, the Start menu entry. Only
+to start it on loopback, and `freefall.cmd`, the console fallback. The Start menu opens the self-contained WPF app in `desktop`. Only
 `bin\` goes on PATH, so `bin\freefall-brain.cmd` runs the brain launcher one
 folder up: `freefall-brain.cmd` (arguments pass through, e.g. `--port 8799`)
 and `freefall-windows` both work by name in a new terminal (public #1105).
@@ -127,29 +131,26 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   it closes. If the brain exits before it listens, never listens, or dies
   during the run, the error ends with the brain's own output, one `brain:`
   line each. A brain that already listens is used as is. `--fake` never
-  starts one (it is the Start menu entry's check), and a client outside an
+  starts one (it is the console launcher’s check), and a client outside an
   install adds how to start a brain to "cannot reach the brain".
 
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Freefall was installed and that it is in the
   Start menu (WiX's UI extension, pinned to the WiX version). The Start menu
-  entry "Freefall" (all users) runs `freefall.cmd`. It first says that the
-  Windows preview plans each task and shows what it would do, and does not
-  click or type yet. It starts the brain in its own minimized window through
-  `freefall-brain.cmd`, unless a brain already answers. It waits up to a
-  minute for the connection check to pass (`freefall-windows --fake` with no
-  task: fake backends, so the check installs no input hooks and captures no
-  screen), then asks for tasks and runs each one with `freefall-windows` in
-  dry-run. `cmd.exe` runs both launchers, so no new program ships for them;
-  the build writes them with CRLF line ends. Apps and features lists Freefall
-  with links to the project and its issues, and removes it.
+  entry "Freefall" (all users) opens the WPF setup and command window.
+  Demo needs no API key or real screen. Other agents require a review of
+  recipients and capture scope before each run. The optional console
+  launchers retain the original dry-run flow.
+
 - **Install check.** The `msi` CI job and the release job run
   `packaging/check-msi.ps1` on the runner after the build. It installs the
   MSI silently and checks the Apps and features entry (name, version,
   publisher, uninstall command), the Start menu entry and its target, the
   installed files, that the installed brain imports, and, with the PATH a
   new terminal gets, that `freefall-brain.cmd` and `freefall-windows` are
-  found by name and the brain starts by name. Then it uninstalls
+  found by name. It renders the WPF views offscreen, runs a synthetic task,
+  rejects an invalid owner proof and tests Stop through the C# launcher.
+  Then it uninstalls
   and checks that the entry, the Start menu entry and the folder are gone.
 
 - **Signed Python.** Windows Smart App Control, which runs only signed or

@@ -1,0 +1,119 @@
+name: Windows desktop preview
+
+on:
+  push:
+    branches: [ci/windows-preview-v01]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-desktop-preview
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: "1.98.1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+jobs:
+  desktop:
+    name: WPF, isolated demo and MSI
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          global-json-file: clients/windows/global.json
+      - name: Build and render the WPF app with synthetic content
+        working-directory: clients/windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Environment]::OSVersion.VersionString
+          dotnet --version
+          dotnet publish app/Freefall.Desktop.csproj -c Release -r win-x64 --self-contained true --output preview -warnaserror
+          if ($LASTEXITCODE -ne 0) { throw "Desktop publish failed" }
+          $path = (Resolve-Path 'preview/Freefall.Desktop.exe').Path
+          $view = Start-Process -FilePath $path -ArgumentList '--render-ui', 'windows-views' -WorkingDirectory $PWD -PassThru
+          if (-not $view.WaitForExit(45000)) { $view.Kill(); throw "WPF timed out" }
+          if ($view.ExitCode -ne 0) { throw "WPF failed ($($view.ExitCode))" }
+          $images = @(Get-ChildItem -LiteralPath windows-views -Filter '*.png')
+          if ($images.Count -ne 15) { throw "Expected 15 rendered screens, got $($images.Count)" }
+          foreach ($image in $images) {
+            if ($image.Length -lt 1000) { throw "Unexpectedly small PNG: $($image.Name)" }
+            Write-Host "$($image.Name): $($image.Length) bytes"
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: success() || failure()
+        with:
+          name: Windows-WPF-previews
+          path: clients/windows/windows-views/*.png
+          retention-days: 3
+          if-no-files-found: warn
+      - name: Run shell and speech controller checks
+        working-directory: clients/windows
+        run: |
+          dotnet run --project app.tests -c Release
+          if ($LASTEXITCODE -ne 0) { throw "Shell tests failed" }
+          dotnet run --project voice.tests -c Release
+          if ($LASTEXITCODE -ne 0) { throw "Voice controller tests failed" }
+          dotnet run --project session.tests -c Release
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Set up Rust for MSVC
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Build the x64 MSI without publishing
+        shell: pwsh
+        run: clients/windows/packaging/build-msi.ps1 -HostPython python
+      - name: Install, exercise the scripted app and remove from the runner
+        shell: pwsh
+        run: |
+          $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "Freefall-*-x64.msi")
+          if ($msi.Count -ne 1) { throw "Expected a single MSI" }
+          clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName
+
+  native:
+    name: Native Windows UI Automation fixture
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Build Rust and exercise the isolated desktop protocol
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: --no-deps -r scripts/brain-lock-windows.txt
+          export PYTHONPATH="$(cygpath -w "$PWD/src")"
+          export FREEFALL_PYTHON="$(python -c 'import sys;print(sys.executable)')"
+          cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows -p freefall-client-core
+          cargo build --locked --manifest-path clients/Cargo.toml -p freefall-windows --bins
+          python clients/windows/desktop-smoke.py clients/target/debug/freefall-windows.exe
+      - name: Exercise only the throwaway runner's synthetic test controls
+        env:
+          FREEFALL_WINDOWS_E2E: "1"
+        run: |
+          export PYTHONPATH="$(cygpath -w "$PWD/src")"
+          export FREEFALL_PYTHON="$(python -c 'import sys;print(sys.executable)')"
+          e2e() { cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --test e2e_windows -- "$@"; }
+          tests=$(e2e --list --format terse | sed -n 's/: test$//p')
+          [ -n "$tests" ] || { echo "No Windows tests listed"; exit 1; }
+          for t in $tests; do
+            e2e --exact "$t" --test-threads=1 --nocapture
+          done

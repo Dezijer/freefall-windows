@@ -133,6 +133,7 @@ def test_serve_dictates_with_deepseek_only_when_it_is_the_planner(monkeypatch):
 
 
 def test_serve_says_where_the_key_came_from(monkeypatch):
+    monkeypatch.setattr("freefall.cli.local_platform", lambda: "macos")
     _clear_keys(monkeypatch)
     monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OR_KEY)
     monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENROUTER_API_KEY")
@@ -144,6 +145,7 @@ def test_serve_says_where_the_key_came_from(monkeypatch):
 
 
 def test_serve_without_key_says_who_should_supply_it(monkeypatch):
+    monkeypatch.setattr("freefall.cli.local_platform", lambda: "macos")
     _clear_keys(monkeypatch)
     monkeypatch.setenv("FREEFALL_APP_KEYS", "")  # started by the app, nothing saved
     assert "not saved in Freefall.app" in serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]

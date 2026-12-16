@@ -3,8 +3,8 @@
 The v0.2.0 MSI had no setup screens and no Start menu entry: it copied files
 to Program Files and added bin\\ to PATH, so to a new user it looked like
 nothing happened. The installer now shows the license, its progress and a
-last page that names the install folder; a Start menu entry starts the brain
-and asks for tasks through a cmd launcher (no new program); and Apps and
+last page that names the install folder; a Start menu entry opens the WPF
+app and the original console launcher is still available; and Apps and
 features lists Freefall. The CI and release msi jobs install the built MSI,
 check all of that and remove it (check-msi.ps1). These tests read the files;
 the MSI is built and installed on Windows in CI.
@@ -39,13 +39,13 @@ def test_the_package_keeps_its_identity():
     assert pkg.find(f"{W}MajorUpgrade") is not None
 
 
-def test_a_start_menu_entry_runs_the_launcher():
+def test_a_start_menu_entry_runs_the_desktop():
     pkg = wxs().find(f"{W}Package")
     menu = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramMenuFolder"]
     assert len(menu) == 1
     (comp,) = menu[0].findall(f"{W}Component")
     (link,) = comp.findall(f"{W}Shortcut")
-    assert link.get("Name") == "Freefall" and link.get("Target") == "[INSTALLFOLDER]freefall.cmd"
+    assert link.get("Name") == "Freefall" and link.get("Target") == r"[INSTALLFOLDER]desktop\Freefall.Desktop.exe"
     assert link.get("WorkingDirectory") == "INSTALLFOLDER"
     key = comp.find(f"{W}RegistryValue")
     assert key.get("KeyPath") == "yes" and key.get("Root") == "HKCU"  # ICE43
@@ -68,8 +68,8 @@ def test_the_installer_has_pages_and_says_where_freefall_went():
 def test_apps_and_features_lists_it_with_links_and_no_modify():
     pkg = wxs().find(f"{W}Package")
     props = {p.get("Id"): p.get("Value") for p in pkg.findall(f"{W}Property")}
-    assert props["ARPURLINFOABOUT"].startswith("https://github.com/")
-    assert props["ARPHELPLINK"].startswith("https://github.com/")
+    assert props["ARPURLINFOABOUT"] == "https://github.com/Dezijer/freefall-windows"
+    assert props["ARPHELPLINK"] == props["ARPURLINFOABOUT"] + "/issues"
     # No Modify button: WixUI_Minimal sets ARPNOMODIFY=1 (and so must not be
     # set here, see below); check-msi.ps1 sees the result on Windows.
     assert pkg.find(f"{UI}WixUI").get("Id") == "WixUI_Minimal"
@@ -149,10 +149,20 @@ def test_the_build_pins_the_ui_extension_and_passes_the_license():
     assert "{\\rtf1\\ansi" in SCRIPT and ".Replace('{', '\\{').Replace('}', '\\}')" in SCRIPT
 
 
-def test_no_new_program_ships_for_the_start_menu():
-    # The only program the build copies in is the client; cmd.exe runs the launchers.
-    copied = re.findall(r"Copy-Item -LiteralPath \(Join-Path [^)]*\"([^\"]+\.exe)\"\)", SCRIPT)
-    assert copied == ["clients\\target\\release\\freefall-windows.exe"]
+def test_the_desktop_is_self_contained_and_the_cli_remains_available():
+    assert "dotnet publish app/Freefall.Desktop.csproj -c Release -r win-x64 --self-contained true" in SCRIPT
+    assert "-p:PublishTrimmed=false" in SCRIPT
+    assert 'Copy-Item -LiteralPath $Exe -Destination (Join-Path $Stage "bin")' in SCRIPT
+    for name in ("Freefall.Desktop.exe", "defaults.toml", "coreclr.dll", "PresentationFramework.dll"):
+        assert name in SCRIPT and name in CHECK
+    assert r'Join-Path $InstallDir "desktop\Freefall.Desktop.exe"' in CHECK
+    assert "Start-Process -FilePath $Link.TargetPath" in CHECK and '"--smoke-test"' in CHECK
+    assert "$App.ExitCode -ne 0" in CHECK and "$App.WaitForExit(45000)" in CHECK
+    assert r'& $Python -I -B (Join-Path $PSScriptRoot "check-client.py")' in CHECK
+    assert r'& $Python -I -B (Join-Path $PSScriptRoot "..\desktop-smoke.py")' in CHECK
+    assert r'--config (Join-Path $InstallDir "desktop\defaults.toml")' in CHECK
+    # Cleanup on failed verification, too.
+    assert CHECK.index('"--smoke-test"') < CHECK.rindex("} finally {") < CHECK.index('Invoke-Msiexec @("/x"')
     assert 'foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\\freefall-brain.cmd"))' in SCRIPT
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
 
@@ -211,13 +221,14 @@ def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():
     # A typed task stays text: delayed expansion, quotes dropped, one argument.
     assert "setlocal EnableDelayedExpansion" in body and 'set "TASK=!TASK:"=!"' in body
     assert '"!CLIENT!" --text "!TASK!"' in body
-    assert "--mode" not in body, "the Start menu entry runs in the client's default mode, dry-run"
+    assert "--mode" not in body, "the console fallback runs in the client's default mode, dry-run"
 
 
 def test_ci_and_release_install_check_and_remove_the_msi():
     for name, text in WORKFLOWS.items():
         job = re.search(r"(?ms)^  msi:\n(.*?)(?=^  [\w-]+:\n|\Z)", text).group(1)
-        assert job.index("build-msi.ps1") < job.index("check-msi.ps1"), name
+        assert "actions/setup-dotnet@" in job and "global-json-file: clients/windows/global.json" in job
+        assert job.index("Freefall.Shell.Tests.csproj") < job.index("build-msi.ps1") < job.index("check-msi.ps1"), name
     for needle in (
         'DisplayName -ceq "Freefall"',
         "Start Menu\\Programs\\Freefall.lnk",

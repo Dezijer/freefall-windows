@@ -19,6 +19,11 @@ def local_platform() -> str:
     return "windows" if sys.platform == "win32" else "macos"
 
 
+def device_label(platform: str | None = None) -> str:
+    """Short, user-facing name for the computer running a local task."""
+    return {"windows": "this PC", "macos": "this Mac", "linux": "this computer"}[resolve_platform(platform)]
+
+
 def resolve_platform(platform: str | None) -> str:
     if platform is None:
         return local_platform()

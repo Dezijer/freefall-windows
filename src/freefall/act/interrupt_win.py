@@ -126,7 +126,7 @@ def run_hook(monitor) -> None:
                     kind, keycode, tagged = parsed
                     monitor.handle(kind, keycode, tagged)
             except Exception:
-                pass
+                monitor.fail("Windows input monitor could not process a user event")
         return user32.CallNextHookEx(None, n_code, wparam, lparam)
 
     def mouse_proc(n_code, wparam, lparam):
@@ -137,7 +137,7 @@ def run_hook(monitor) -> None:
                     kind, tagged = parsed
                     monitor.handle(kind, None, tagged)
             except Exception:
-                pass
+                monitor.fail("Windows input monitor could not process a user event")
         return user32.CallNextHookEx(None, n_code, wparam, lparam)
 
     kb_proc = HOOKPROC(keyboard_proc)
@@ -159,7 +159,7 @@ def run_hook(monitor) -> None:
     monitor._hook_thread_id = int(kernel32.GetCurrentThreadId())
     monitor._ready.set()
     try:
-        while not monitor.error:
+        while not monitor.error and not monitor._stop_requested.is_set():
             ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
             if ret == -1:
                 raise ctypes.WinError(ctypes.get_last_error())

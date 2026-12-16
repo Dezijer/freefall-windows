@@ -3,7 +3,10 @@
   Build the Freefall MSI for Windows x64: the client and the bundled brain.
 
 .DESCRIPTION
-  1. cargo build --locked --release of freefall-windows.
+  1. cargo build --locked --release of freefall-windows and a self-contained
+     win-x64 publish of the WPF desktop. The installed machine needs no .NET SDK.
+     Use -ClientOnly to stop here (no Python brain or MSI; also works on Linux
+     with PowerShell, the .NET SDK and a Rust Windows GNU target + MinGW-w64).
   2. The python.org Windows embeddable Python (pinned version and SHA-256
      below). Its python.exe, DLLs and .pyd files are signed by the Python
      Software Foundation, so Windows Smart App Control (signed or reputable
@@ -24,7 +27,11 @@
 
 .EXAMPLE
   pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
+
+.EXAMPLE
+  pwsh clients/windows/packaging/build-msi.ps1 -ClientOnly
 #>
+[CmdletBinding()]
 param(
   # python.org stopped Windows binaries for 3.13 after 3.13.17 (security-only
   # releases are source only). Bump both values together: the SHA-256 is the
@@ -33,7 +40,8 @@ param(
   [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
   [string] $HostPython = "python",
-  [string] $Version = "0.2.0",
+  [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version = "0.2.0",
+  [switch] $ClientOnly,
   [string] $WixVersion = "5.0.2"
 )
 
@@ -44,6 +52,9 @@ $Here = $PSScriptRoot
 $Root = (Resolve-Path -LiteralPath (Join-Path $Here "..\..\..")).Path
 $Out = Join-Path $Here "out"
 $Stage = Join-Path $Out "stage"
+$OnWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+if (-not $OnWindows -and -not $ClientOnly) { throw "the MSI needs Windows; use -ClientOnly for a cross-build" }
+$Target = if ($OnWindows) { "x86_64-pc-windows-msvc" } else { "x86_64-pc-windows-gnu" }
 
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage "bin"), (Join-Path $Stage "brain") | Out-Null
@@ -52,15 +63,51 @@ Write-Host "1/4 client (release)"
 # No build-machine paths in the binary: panic locations name the checkout
 # and the cargo registry (which holds the user name); map both to neutral names.
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
-$PreviousRustFlags = $env:RUSTFLAGS
+# RUSTFLAGS splits on spaces in checkout/user names. Its encoded form keeps
+# each flag intact. Restore the caller's value on failure as well as success.
+$PreviousFlags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
-  $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
+  $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$Root=freefall", "--remap-path-prefix=$CargoHome=cargo") -join [char]31
+  $Messages = cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") `
+    -p freefall-windows --bin freefall-windows --target $Target --message-format=json-render-diagnostics
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
-  $env:RUSTFLAGS = $PreviousRustFlags
+  $env:CARGO_ENCODED_RUSTFLAGS = $PreviousFlags
 }
-Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
+# Respect CARGO_TARGET_DIR and Cargo config; never pick up a stale executable
+# from a previous build in clients\target\release.
+$Artifacts = @($Messages | ForEach-Object { ConvertFrom-Json -InputObject $_ } |
+  Where-Object { $_.reason -eq "compiler-artifact" -and $_.target.name -eq "freefall-windows" -and $_.executable })
+if ($Artifacts.Count -ne 1) { throw "expected one Windows client from cargo, got $($Artifacts.Count)" }
+$Exe = $Artifacts[0].executable
+if ((Split-Path -Leaf $Exe) -ne "freefall-windows.exe" -or -not (Test-Path -LiteralPath $Exe -PathType Leaf)) {
+  throw "missing Windows client: $Exe"
+}
+Copy-Item -LiteralPath $Exe -Destination (Join-Path $Stage "bin")
+Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
+
+# The Start menu opens the desktop app. Ship the WPF runtime, including the
+# native host and COM support. Trimming can break late-bound speech controls.
+$Desktop = Join-Path $Stage "desktop"
+Push-Location -LiteralPath (Join-Path $Root "clients\windows")  # SDK selected by global.json
+try {
+  dotnet publish app/Freefall.Desktop.csproj -c Release -r win-x64 --self-contained true --output $Desktop `
+    --source https://api.nuget.org/v3/index.json "-p:Version=$Version" -p:DebugType=None -p:DebugSymbols=false `
+    -p:PublishTrimmed=false -p:PublishSingleFile=false
+  if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
+} finally {
+  Pop-Location
+}
+foreach ($File in @("Freefall.Desktop.exe", "Freefall.Desktop.dll", "Freefall.Desktop.runtimeconfig.json",
+    "Freefall.Desktop.deps.json", "defaults.toml", "coreclr.dll", "hostfxr.dll", "PresentationFramework.dll")) {
+  if (-not (Test-Path -LiteralPath (Join-Path $Desktop $File) -PathType Leaf)) {
+    throw "incomplete self-contained desktop: missing $File"
+  }
+}
+if ($ClientOnly) {
+  Write-Host "Windows clients staged in $Stage (no Python brain or MSI)"
+  return
+}
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -227,7 +274,7 @@ if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
-# The launchers: freefall.cmd (the Start menu entry) starts the brain through
+# The launchers: freefall.cmd (the console fallback) starts the brain through
 # freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
 # from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no
 # new program ships. Written with CRLF line ends: cmd can miss a `goto` label
@@ -238,7 +285,6 @@ foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brai
   if (-not (Test-Ascii $Text)) { throw "$Launcher must be ASCII" }
   [IO.File]::WriteAllText((Join-Path $Stage $Launcher), ($Text -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
 }
-Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
 # The installer's license page needs RTF: the LICENSE text, escaped, one
 # paragraph per line.
 $LicenseText = [IO.File]::ReadAllText((Join-Path $Root "LICENSE"))
@@ -260,6 +306,7 @@ $CargoNeedles = @($CargoHome) | ForEach-Object { $_; $_.Replace('\', '/') } | Se
 $Own = @(Get-ChildItem -LiteralPath (Join-Path $Stage "bin") -Recurse -File) +
   @(Get-ChildItem -LiteralPath $SitePackages -Directory | Where-Object { $_.Name -eq "freefall" -or $_.Name -like "freefall-*.dist-info" } |
     Get-ChildItem -Recurse -File) +
+  @(Get-ChildItem -LiteralPath $Desktop -Filter "Freefall.Desktop.*" -File) +
   @(Get-Item -LiteralPath (Join-Path $Stage "freefall-brain.cmd"))
 if ($Own.Count -lt 3) { throw "the files to check for the cargo home were not found" }
 $Hits = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Select-String -SimpleMatch -Pattern $Needles -List) +

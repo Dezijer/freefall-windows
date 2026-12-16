@@ -11,6 +11,7 @@ import json
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import wave
 from email.parser import BytesParser
@@ -41,6 +42,7 @@ from freefall.decide.local import LocalDecider, risk_level
 from freefall.decide import base as dq
 
 SPANISH = "Abre una pestaña nueva."
+DEVICE = "this PC" if sys.platform == "win32" else "this Mac"
 # How a connection to a closed loopback port fails: refused, or timed out on Windows.
 CONNECT_FAILS = ("ConnectError", "ConnectTimeout")
 
@@ -238,7 +240,7 @@ def test_cleartext_override_never_lets_local_stt_leave_the_mac(monkeypatch):
     with pytest.raises(LocalURLError, match="must listen on 127.0.0.1"):
         make_stt(cfg.stt, cfg)
     line, fix = voice_check(cfg)
-    assert line.endswith("language auto") and "REFUSED" in line and "not on this Mac" in fix
+    assert line.endswith("language auto") and "REFUSED" in line and f"not on {DEVICE}" in fix
 
 
 def test_run_with_a_remote_local_stt_url_exits_with_a_plain_message(tmp_path, monkeypatch):
@@ -318,7 +320,10 @@ def test_local_transcription_says_what_to_do_when_no_server_runs(offline, monkey
     with pytest.raises(LocalSpeechError, match="No local Whisper server") as exc:
         asyncio.run(make_stt(cfg.stt, cfg).transcribe(b"\0\0" * 1600, 16000))
     assert str(exc.value) == "No local Whisper server. See Settings."
-    assert "the README section Voice that stays on your Mac" in exc.value.detail
+    if sys.platform == "win32":
+        assert "Start the local Whisper server on this PC" in exc.value.detail
+    else:
+        assert "the README section Voice that stays on your Mac" in exc.value.detail
     assert "Cannot transcribe" not in exc.value.detail
 
 
@@ -420,7 +425,7 @@ def test_gemini_transcription_names_the_language_in_its_prompt():
 def test_doctor_says_whether_the_local_server_answers(offline, whisper):
     cfg = Config(stt="whisper-local", stt_language="es")
     line, fix = voice_check(cfg)
-    assert "audio stays on this Mac" in line and f"answers at {whisper.url}" in line and "Spanish" in line
+    assert f"audio stays on {DEVICE}" in line and f"answers at {whisper.url}" in line and "Spanish" in line
     assert fix is None
     assert [r["path"] for r in whisper.requests] == ["/v1/models"]  # a GET, no audio sent
 
@@ -445,7 +450,7 @@ def test_doctor_prints_the_voice_line(offline, whisper, capsys, monkeypatch):
     monkeypatch.setattr(cli, "agent_accounts_check", lambda: [])
     assert main(["doctor", "--stt", "whisper-local", "--stt-language", "es"]) == 0
     out = capsys.readouterr().out
-    assert "Voice (speech-to-text): whisper-local, audio stays on this Mac: answers at" in out
+    assert f"Voice (speech-to-text): whisper-local, audio stays on {DEVICE}: answers at" in out
 
 
 def test_doctor_checks_on_device_stt_models(monkeypatch):
@@ -636,7 +641,7 @@ def test_live_mode_is_refused_while_voice_stays_on_the_mac():
 
     async def run():
         s = Session(Config(stt="whisper-local", live_provider="gemini-live:gemini-4-live"), ws=WS())
-        with pytest.raises(ValueError, match="voice stays on this Mac"):
+        with pytest.raises(ValueError, match=f"voice stays on {DEVICE}"):
             await s.live_start()
         assert s.live is None
         return WS.sent
@@ -664,7 +669,7 @@ def test_instant_commands_never_open_live_while_voice_stays_local():
         assert task and s.job is not None
         await s.job  # no frame here, so it stops with a plain error; it never reaches a model
         assert s.live is None
-        with pytest.raises(ValueError, match="voice stays on this Mac"):
+        with pytest.raises(ValueError, match=f"voice stays on {DEVICE}"):
             await s.receive(json.dumps({"type": "live.start", "data": {}}))
         assert s.live is None
         return WS.sent
