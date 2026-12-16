@@ -1,140 +1,80 @@
-name: Windows desktop preview
-
+name: Publish the verified Windows 0.2.1 preview
 on:
   push:
-    branches: [ci/windows-preview-v01, main]
-  workflow_dispatch:
+    branches: [ci/windows-preview-v01]
 
 permissions:
   contents: read
 
-concurrency:
-  group: windows-desktop-preview-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  RUST_TOOLCHAIN: "1.98.1"
-  PYTHONDONTWRITEBYTECODE: "1"
-  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
-
 jobs:
-  desktop:
-    name: WPF, isolated demo and MSI
-    runs-on: windows-latest
-    timeout-minutes: 30
+  publish:
+    if: >-
+      github.repository == 'Dezijer/freefall-windows' &&
+      github.ref == 'refs/heads/ci/windows-preview-v01' &&
+      github.event.before == 'e4ef46b7aa7180cab4ac7a07cbd44062d7059ecb' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
-        with:
-          global-json-file: clients/windows/global.json
-      - name: Build and render the WPF app with synthetic content
-        working-directory: clients/windows
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          [Environment]::OSVersion.VersionString
-          dotnet --version
-          dotnet publish app/Freefall.Desktop.csproj -c Release -r win-x64 --self-contained true --output preview -warnaserror
-          if ($LASTEXITCODE -ne 0) { throw "Desktop publish failed" }
-          $path = (Resolve-Path 'preview/Freefall.Desktop.exe').Path
-          $view = Start-Process -FilePath $path -ArgumentList '--render-ui', 'windows-views' -WorkingDirectory $PWD -PassThru
-          if (-not $view.WaitForExit(45000)) { $view.Kill(); throw "WPF timed out" }
-          if ($view.ExitCode -ne 0) { throw "WPF failed ($($view.ExitCode))" }
-          $images = @(Get-ChildItem -LiteralPath windows-views -Filter '*.png')
-          if ($images.Count -ne 15) { throw "Expected 15 rendered screens, got $($images.Count)" }
-          foreach ($image in $images) {
-            if ($image.Length -lt 1000) { throw "Unexpectedly small PNG: $($image.Name)" }
-            Write-Host "$($image.Name): $($image.Length) bytes"
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        if: success() || failure()
-        with:
-          name: Windows-WPF-previews
-          path: clients/windows/windows-views/*.png
-          retention-days: 3
-          if-no-files-found: warn
-      - name: Run shell and speech controller checks
-        working-directory: clients/windows
-        run: |
-          dotnet run --project app.tests -c Release
-          if ($LASTEXITCODE -ne 0) { throw "Shell tests failed" }
-          dotnet run --project voice.tests -c Release
-          if ($LASTEXITCODE -ne 0) { throw "Voice controller tests failed" }
-          dotnet run --project session.tests -c Release
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.13"
-      - name: Set up Rust for MSVC
+      - name: Publish only the already tested installer from the pinned main run
         shell: bash
-        run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
-          rustup default "$RUST_TOOLCHAIN"
-      - name: Build the Windows x64 MSI
-        shell: pwsh
-        run: clients/windows/packaging/build-msi.ps1 -HostPython python -Version 0.2.1
-      - name: Install, exercise the scripted app and remove from the runner
-        shell: pwsh
-        run: |
-          $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "Freefall-*-x64.msi")
-          if ($msi.Count -ne 1) { throw "Expected a single MSI" }
-          $before = (Get-FileHash -LiteralPath $msi[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName -Version 0.2.1
-          if ($LASTEXITCODE -ne 0) { throw "MSI install tests failed" }
-          if ($before -ne (Get-FileHash -LiteralPath $msi[0].FullName -Algorithm SHA256).Hash) {
-            throw "The MSI changed during the install check"
-          }
-          New-Item -ItemType Directory -Path approved-msi | Out-Null
-          Copy-Item -LiteralPath $msi[0].FullName -Destination approved-msi/Freefall-windows-x64.msi
-          [IO.File]::WriteAllText((Join-Path $PWD 'approved-msi/SHA256SUMS'), "$before  Freefall-windows-x64.msi`n", [Text.Encoding]::ASCII)
-          python scripts/ci/release_files.py approved-msi
-          if ($LASTEXITCODE -ne 0) { throw "Unexpected MSI manifest" }
-          Write-Host "Installed Freefall-windows-x64.msi SHA256: $before"
-      - name: Retain the exact installer tested on main
-        if: github.event_name == 'push' && github.repository == 'Dezijer/freefall-windows' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: Freefall-Windows-0.2.1-x64
-          path: approved-msi/
-          retention-days: 7
-          if-no-files-found: error
-
-  native:
-    name: Native Windows UI Automation fixture
-    runs-on: windows-latest
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.13"
-      - name: Build Rust and exercise the isolated desktop protocol
-        run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
-          rustup default "$RUST_TOOLCHAIN"
-          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: --no-deps -r scripts/brain-lock-windows.txt
-          PYTHONPATH="$(cygpath -w "$PWD/src")"
-          FREEFALL_PYTHON="$(python -c 'import sys;print(sys.executable)')"
-          export PYTHONPATH FREEFALL_PYTHON
-          cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows -p freefall-client-core
-          cargo build --locked --manifest-path clients/Cargo.toml -p freefall-windows --bins
-          python clients/windows/desktop-smoke.py clients/target/debug/freefall-windows.exe
-      - name: Exercise only the throwaway runner's synthetic test controls
         env:
-          FREEFALL_WINDOWS_E2E: "1"
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: Dezijer/freefall-windows
+          TAG: windows-0.2.1-preview.1
+          SOURCE: 'd5c5d12f4944bf9929a6cb4ca02093e73f210383'
+          RUN_ID: '49875637047'
+          ARTIFACT_ID: '17036462052'
+          MSI_SHA: '51f9b83e42232e26a2deffc4af7d0efdaa04e7ae43c107d300b3c1423842ccc4'
         run: |
-          PYTHONPATH="$(cygpath -w "$PWD/src")"
-          FREEFALL_PYTHON="$(python -c 'import sys;print(sys.executable)')"
-          export PYTHONPATH FREEFALL_PYTHON
-          e2e() { cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --test e2e_windows -- "$@"; }
-          tests=$(e2e --list --format terse | sed -n 's/: test$//p')
-          [ -n "$tests" ] || { echo "No Windows tests listed"; exit 1; }
-          for t in $tests; do
-            e2e --exact "$t" --test-threads=1 --nocapture
-          done
+          set -euo pipefail
+          api="repos/$GH_REPO"
+          test "$(gh api "$api/git/ref/heads/main" --jq '.object.sha')" = "$SOURCE"
+          run=$(gh api "$api/actions/runs/$RUN_ID" --jq '[.head_sha,.head_branch,.event,.conclusion,.path] | join(" ")')
+          test "$run" = "$SOURCE main push success .github/workflows/windows-preview.yml"
+          metadata=$(gh api "$api/actions/artifacts/$ARTIFACT_ID")
+          jq -e --arg sha "$SOURCE" --arg id "$RUN_ID" '
+            .name == "Freefall-Windows-0.2.1-x64" and
+            .expired == false and
+            .workflow_run.head_sha == $sha and
+            (.workflow_run.id | tostring) == $id' <<< "$metadata" >/dev/null
+          gh api "$api/actions/artifacts/$ARTIFACT_ID/zip" > package.zip
+          digest=$(jq -r '.digest' <<< "$metadata")
+          test "sha256:$(sha256sum package.zip | cut -d ' ' -f1)" = "$digest"
+          msi=Freefall-windows-x64.msi
+          test "$(unzip -Z1 package.zip | LC_ALL=C sort)" = "$(printf '%s\n%s' "$msi" SHA256SUMS)"
+          mkdir assets
+          unzip -p package.zip "$msi" > "assets/$msi"
+          unzip -p package.zip SHA256SUMS > assets/SHA256SUMS
+          cd assets
+          printf '%s  %s\n' "$MSI_SHA" "$msi" | cmp - SHA256SUMS
+          sha256sum --check SHA256SUMS
+          test "$(gh api "$api/git/matching-refs/tags/$TAG" --jq 'length')" = 0
+          existing=$(gh api --paginate "$api/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fqx "$TAG" <<< "$existing"; then
+            echo "::error::Release already exists"
+            exit 1
+          fi
+          test "$(gh api "$api/git/ref/heads/main" --jq '.object.sha')" = "$SOURCE"
+          gh release create "$TAG" "$msi" SHA256SUMS --repo "$GH_REPO" \
+            --title 'Freefall for Windows 0.2.1 Preview 1 (x64)' \
+            --prerelease --latest=false --target "$SOURCE" --notes-file - <<'NOTES'
+          Install **Freefall-windows-x64.msi** and open Freefall from Start. Select **Demo** and **Show me** to try a local walkthrough without an API key or screen capture.
+
+          Press **Ctrl+Alt+Space** to open the tray app. Type a request or enable push-to-talk in Settings → Shortcuts. Review an app or the primary display before sharing. Use Dry-run for a preview, Guide for instructions, or Background to work in one app. Click **Stop** or press **Esc twice** to stop.
+
+          This x64 preview is unsigned. Setup can upgrade an earlier Freefall MSI in place. The installer was tested on Windows through installation, the scripted demo and removal. Verify it against **SHA256SUMS** with `Get-FileHash .\Freefall-windows-x64.msi` in PowerShell.
+          NOTES
+          test "$(gh api "$api/git/ref/tags/$TAG" --jq '.object.sha')" = "$SOURCE"
+          result=$(gh api "$api/releases/tags/$TAG")
+          jq -e --arg hash "$MSI_SHA" --arg name "$msi" '
+             .prerelease == true and .draft == false and
+             ([.assets[].name] | sort) == [$name, "SHA256SUMS"] and
+             any(.assets[]; .name == $name and .digest == ("sha256:" + $hash))' <<< "$result" >/dev/null
+          gh release download "$TAG" --repo "$GH_REPO" --dir verify
+          cmp verify/SHA256SUMS SHA256SUMS
+          cmp "verify/$msi" "$msi"
+          jq -r '.html_url, (.assets[] | [.browser_download_url, .size, .digest] | @tsv)' <<< "$result"
