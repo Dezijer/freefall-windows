@@ -60,6 +60,11 @@ def smoke(client, config):
                         raise
                     return child.returncode, child.stdout.read(), child.stderr.read()
 
+            # A Demo must never accept real capture metadata. Reject this
+            # synthetic pin before the brain sees even a session handshake.
+            pin = {"Pid": 0, "Created": 0, "Display": "synthetic-display"}
+            code, out, err = run({**base, "review": pin})
+            assert code and not out and "synthetic-display" not in err, (code, out, err)
             code, out, err = run({**base, "brain_proof": "0" * 64})
             assert code and not out and "mismatch" in err, (code, out, err)
             # The nonce is single-use. A second task must use a fresh nonce.

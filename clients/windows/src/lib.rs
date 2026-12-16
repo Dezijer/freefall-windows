@@ -64,6 +64,9 @@ pub fn main() -> i32 {
     if args == ["--desktop"] {
         return runner::exit_code(desktop::run());
     }
+    if args == ["--desktop-scope"] {
+        return runner::exit_code(desktop::resolve_scope());
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {

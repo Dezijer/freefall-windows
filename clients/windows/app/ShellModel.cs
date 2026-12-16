@@ -9,9 +9,21 @@ using System.Text.Json.Serialization;
 
 namespace Freefall.Desktop;
 
+// One review, one instance. Display is an opaque local identifier, not a
+// screen index. Neither the identifier nor the PID goes into preferences.
+internal sealed record ReviewedScope(uint Pid, ulong Created, string? Display)
+{
+    public bool Matches(string? app) => app is null
+        ? Pid == 0 && Created == 0 && !string.IsNullOrWhiteSpace(Display) && Display.Length <= 512
+        : Pid != 0 && Created != 0 && Display is null;
+    public override string ToString() => "Reviewed scope";
+}
+
 internal sealed record RunRequest(string Text, string Mode, string? PrivateApp, string ModelSpec,
     string? ApiKey, int Seconds, bool ShowBuddy, bool SpeakAnswers)
 {
+    [JsonIgnore] public ReviewedScope? Review { get; init; }
+
     // Never include a prompt, app name or credential in diagnostic messages.
     public override string ToString() => $"Freefall task ({Mode})";
 }
@@ -65,11 +77,13 @@ internal sealed record Preferences
     public string? Accepted { get; set; }
     public Page Stage { get; set; }
 
+    [JsonIgnore] public ReviewedScope? Review { get; set; }
     [JsonIgnore] public Agent Provider => Agent.Choices.FirstOrDefault(a => a.Id == Vendor)
         ?? throw new InvalidOperationException("Choose an agent.");
     [JsonIgnore] public string Recipient => Provider.Recipient(Model);
     [JsonIgnore] public string Scope => Provider.Demo ? "No screen capture"
-        : PrivateApp is null ? "Whole screen (display 1)" : $"Only {PrivateApp}";
+        : PrivateApp is null ? "Whole screen (display 1)"
+        : Review is { Pid: > 0 } pin ? $"Only {PrivateApp} (PID {pin.Pid})" : $"Only {PrivateApp}";
     [JsonIgnore] public string Disclosure => Provider.Demo
         ? "Demo uses a scripted example on this PC. No screen capture, cloud model, clicks or typing."
         : $"For each task Freefall sends your request, screenshots and accessible app text to {Recipient}. " +
@@ -141,7 +155,8 @@ internal sealed record Preferences
         if (Provider.NeedsKey && string.IsNullOrWhiteSpace(key))
             throw new InvalidOperationException($"Save your {Provider.Name} API key in Settings > Models.");
         return new RunRequest(text.Trim(), Provider.Demo ? "dry-run" : Mode, Provider.Demo ? null : PrivateApp,
-            $"{Vendor}:{Model}", Provider.NeedsKey ? key : null, Seconds, ShowBuddy, SpeakAnswers);
+            $"{Vendor}:{Model}", Provider.NeedsKey ? key : null, Seconds, ShowBuddy, SpeakAnswers)
+            { Review = Provider.Demo ? null : Review };
     }
 }
 

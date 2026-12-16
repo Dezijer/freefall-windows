@@ -8,6 +8,18 @@
 
 use freefall_client_core::privacy::{TargetBinding, WindowInfo};
 
+/// A display index, HMONITOR or resolution alone can be reused on hotplug.
+/// Require one unambiguous active device interface and the same physical
+/// geometry. The opaque value is confined to the desktop review pipe.
+#[cfg(any(windows, test))]
+pub(crate) fn primary_key(handle: isize, bounds: [i32; 4], devices: &[String]) -> Option<String> {
+    let [id] = devices else { return None };
+    if handle == 0 || bounds[2] <= bounds[0] || bounds[3] <= bounds[1] || id.trim().is_empty() {
+        return None;
+    }
+    Some(format!("{handle}:{bounds:?}:{id}"))
+}
+
 /// Which monitor streams a re-enumerated layout invalidates (#748), pure:
 /// a stream (keyed by -(display index + 1)) survives only when its monitor
 /// still exists at the same index with the same handle and rect. Handles

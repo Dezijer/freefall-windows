@@ -106,7 +106,7 @@ internal partial class OnboardingWindow : Window
         if (_p.Stage == Page.Share)
         {
             Scope.Commit();
-            if (_p.PrivateApp == null) _p.Mode = "dry-run";
+            if (_p.PrivateApp == null && _p.Mode == "background") _p.Mode = "dry-run";
         }
         if (_p.Stage == Page.Agent && skip)
         {

@@ -40,7 +40,7 @@ param(
   [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
   [string] $HostPython = "python",
-  [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version = "0.2.0",
+  [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version = "0.2.1",
   [switch] $ClientOnly,
   [string] $WixVersion = "5.0.2"
 )
@@ -274,6 +274,14 @@ if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
+# Use the pinned build inputs already on disk. Python and wheel licenses stay
+# alongside their packages. WiX harvests the new text file with the rest of Stage.
+$Sysroot = & rustc --print sysroot
+if ($LASTEXITCODE -ne 0) { throw "cannot find Rust toolchain" }
+$Assets = Join-Path $Root "clients\windows\app\obj\project.assets.json"
+$Messages | & $HostPython -I -B (Join-Path $Here "stage-notices.py") $Stage $Assets (Join-Path $Sysroot "share\doc\rust")
+if ($LASTEXITCODE -ne 0) { throw "could not collect third-party notices" }
+
 # The launchers: freefall.cmd (the console fallback) starts the brain through
 # freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
 # from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no

@@ -26,11 +26,14 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Multithread, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::Graphics::Gdi::{
+    DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
+    MONITORINFO, MONITORINFOEXW,
+};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
-use windows::core::{BOOL, Interface};
+use windows::Win32::UI::WindowsAndMessaging::{EDD_GET_DEVICE_INTERFACE_NAME, MONITORINFOF_PRIMARY};
+use windows::core::{BOOL, Interface, PCWSTR};
 
 use super::jpeg::Jpeg;
 use super::probe;
@@ -243,6 +246,56 @@ fn monitors() -> Vec<Monitor> {
         .collect()
 }
 
+const DISPLAY_CHANGED: &str = "could not verify the reviewed primary display";
+
+pub(crate) fn primary_identity() -> Result<String, String> {
+    monitor_identity(*monitors().first().ok_or(DISPLAY_CHANGED)?)
+}
+
+fn monitor_identity(m: Monitor) -> Result<String, String> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: MONITORINFOEXW embeds MONITORINFO first. The size above
+    // requests the adapter name as well as the current primary flag.
+    if !unsafe { GetMonitorInfoW(m.handle, std::ptr::from_mut(&mut info).cast()) }.as_bool()
+        || info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY == 0
+        || info.szDevice[0] == 0
+        || !info.szDevice.contains(&0)
+    {
+        return Err(DISPLAY_CHANGED.into());
+    }
+    let r = info.monitorInfo.rcMonitor;
+    if m.rect != [r.left, r.top, r.right, r.bottom] {
+        return Err(DISPLAY_CHANGED.into());
+    }
+    let mut active = Vec::new();
+    for i in 0..32 {
+        let mut device = DISPLAY_DEVICEW {
+            cb: size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the adapter name was checked for termination, device
+        // is sized for this API, and neither pointer outlives the call.
+        let found = unsafe {
+            EnumDisplayDevicesW(
+                PCWSTR(info.szDevice.as_ptr()),
+                i,
+                &mut device,
+                EDD_GET_DEVICE_INTERFACE_NAME,
+            )
+        };
+        if !found.as_bool() {
+            return winlist::primary_key(m.handle.0 as isize, m.rect, &active)
+                .ok_or_else(|| DISPLAY_CHANGED.to_string());
+        }
+        if device.StateFlags.contains(DISPLAY_DEVICE_ACTIVE) {
+            let end = device.DeviceID.iter().position(|c| *c == 0).ok_or(DISPLAY_CHANGED)?;
+            active.push(String::from_utf16(&device.DeviceID[..end]).map_err(|_| DISPLAY_CHANGED)?);
+        }
+    }
+    Err(DISPLAY_CHANGED.into())
+}
+
 pub struct WinCapture {
     d3d: D3d,
     jpeg: Jpeg,
@@ -251,6 +304,8 @@ pub struct WinCapture {
     streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
+    /// Desktop review only. The legacy CLI keeps its existing monitor behavior.
+    display_pin: Option<String>,
 }
 
 impl WinCapture {
@@ -268,7 +323,13 @@ impl WinCapture {
             monitors,
             streams: HashMap::new(),
             target,
+            display_pin: None,
         })
+    }
+
+    pub(crate) fn with_display_pin(mut self, pin: Option<String>) -> Self {
+        self.display_pin = pin;
+        self
     }
 
     fn interop() -> Result<IGraphicsCaptureItemInterop, String> {
@@ -300,6 +361,11 @@ impl WinCapture {
             .get(display.wrapping_sub(1) as usize)
             .ok_or("capture: unknown display")?;
         let key = -(display as isize);
+        if let Some(pin) = &self.display_pin
+            && (display != 1 || monitor_identity(m)? != *pin)
+        {
+            return Err(DISPLAY_CHANGED.into());
+        }
         if !self.streams.contains_key(&key) {
             // SAFETY: a monitor handle from EnumDisplayMonitors.
             let item: GraphicsCaptureItem =
@@ -308,6 +374,13 @@ impl WinCapture {
         }
         let d3d = &self.d3d;
         let img = self.streams.get_mut(&key).unwrap().latest(d3d)?;
+        // StartCapture and the first frame can span a monitor change. Do
+        // not release the pixels to the session if the identity changed.
+        if let Some(pin) = &self.display_pin
+            && monitor_identity(m)? != *pin
+        {
+            return Err(DISPLAY_CHANGED.into());
+        }
         Ok((img, m.rect))
     }
 
