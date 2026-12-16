@@ -100,8 +100,9 @@ jobs:
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
           rustup default "$RUST_TOOLCHAIN"
           python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: --no-deps -r scripts/brain-lock-windows.txt
-          export PYTHONPATH="$(cygpath -w "$PWD/src")"
-          export FREEFALL_PYTHON="$(python -c 'import sys;print(sys.executable)')"
+          PYTHONPATH="$(cygpath -w "$PWD/src")"
+          FREEFALL_PYTHON="$(python -c 'import sys;print(sys.executable)')"
+          export PYTHONPATH FREEFALL_PYTHON
           cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows -p freefall-client-core
           cargo build --locked --manifest-path clients/Cargo.toml -p freefall-windows --bins
           python clients/windows/desktop-smoke.py clients/target/debug/freefall-windows.exe
@@ -109,8 +110,9 @@ jobs:
         env:
           FREEFALL_WINDOWS_E2E: "1"
         run: |
-          export PYTHONPATH="$(cygpath -w "$PWD/src")"
-          export FREEFALL_PYTHON="$(python -c 'import sys;print(sys.executable)')"
+          PYTHONPATH="$(cygpath -w "$PWD/src")"
+          FREEFALL_PYTHON="$(python -c 'import sys;print(sys.executable)')"
+          export PYTHONPATH FREEFALL_PYTHON
           e2e() { cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --test e2e_windows -- "$@"; }
           tests=$(e2e --list --format terse | sed -n 's/: test$//p')
           [ -n "$tests" ] || { echo "No Windows tests listed"; exit 1; }

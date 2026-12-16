@@ -33,7 +33,7 @@ class Desktop:
     front = EDITOR
     allow = True
     blocked = False
-    image = r"C:\Users\Private\Editor.exe"
+    image = r"C:\Fixture\Editor.exe"
     down = set()
     partial = None
 
