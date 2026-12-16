@@ -1,4 +1,5 @@
 using Freefall.Desktop;
+using System.Text.Json;
 
 int checkedCount = 0;
 void Check(bool condition, string what)
@@ -9,6 +10,30 @@ void Check(bool condition, string what)
 
 var request = new RunRequest("private prompt", "guide", "notepad", "gemini:test", "private-key",
     15, true, false);
+var pin = new ReviewedScope(41, 133798008123456789, null);
+var screen = new ReviewedScope(0, 0, "synthetic-display");
+Check(pin.Matches("sample") && !pin.Matches(null), "App identity cannot select a display");
+Check(screen.Matches(null) && !screen.Matches("sample"), "Display identity cannot select an app");
+Check(!new ReviewedScope(41, 0, null).Matches("sample"), "PID without start time");
+Check(!new ReviewedScope(41, 10, "other").Matches("sample"), "Mixed scope");
+Check(!new ReviewedScope(0, 0, "").Matches(null), "Missing display identity");
+Check(JsonSerializer.Serialize(pin) == """{"Pid":41,"Created":133798008123456789,"Display":null}""",
+    "Exact FILETIME in local Rust protocol");
+var prefs = new Preferences { Vendor = "ollama", Model = "test", PrivateApp = "sample" };
+while (prefs.Stage != Page.Complete) Check(prefs.Advance(accept: true), "Review setup");
+var draft = prefs with { Review = pin };
+Check(draft.Scope.Contains("PID 41") && draft.Request("show", null, true).Review == pin, "One reviewed instance");
+Check(prefs.Review == null && !JsonSerializer.Serialize(draft).Contains("Review"), "Do not persist a task's identity");
+Check(!screen.ToString().Contains("synthetic-display"), "No display identifier in diagnostics");
+foreach (var unreviewed in new[] { request, request with { Review = screen } })
+{
+    try
+    {
+        await new DesktopSession(AppContext.BaseDirectory).RunAsync(unreviewed, (_, _) => { }, CancellationToken.None);
+        throw new InvalidOperationException("Unreviewed scope reached the launcher");
+    }
+    catch (InvalidOperationException ex) when (ex.Message.StartsWith("Review the app")) { checkedCount++; }
+}
 var exe = Path.GetFullPath("python.exe");
 Environment.SetEnvironmentVariable("FREEFALL_PROVIDER", "do-not-inherit");
 Environment.SetEnvironmentVariable("OPENAI_API_KEY", "wrong-key");

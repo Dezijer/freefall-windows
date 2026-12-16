@@ -79,9 +79,28 @@ try {
 
   foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\freefall-windows.exe",
       "desktop\Freefall.Desktop.exe", "desktop\defaults.toml", "desktop\coreclr.dll", "desktop\PresentationFramework.dll",
-      "brain\python\python.exe", "LICENSE.txt")) {
+      "brain\python\python.exe", "brain\python\LICENSE.txt", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt")) {
     if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
   }
+
+  $Notices = [IO.File]::ReadAllText((Join-Path $InstallDir "THIRD-PARTY-NOTICES.txt"))
+  foreach ($Section in @("===== Rust / ", "===== .NET / Microsoft.NETCore.App.Runtime.win-x64 ",
+      "===== .NET / Microsoft.WindowsDesktop.App.Runtime.win-x64 ", "/ THIRD-PARTY-NOTICES.TXT =====")) {
+    if (-not $Notices.Contains($Section, [StringComparison]::OrdinalIgnoreCase)) {
+      throw "missing installed notices: $Section"
+    }
+  }
+  $StagedNotices = Join-Path $Logs "stage\THIRD-PARTY-NOTICES.txt"
+  if (Test-Path -LiteralPath $StagedNotices -PathType Leaf) {
+    $Installed = Join-Path $InstallDir "THIRD-PARTY-NOTICES.txt"
+    if ((Get-FileHash -LiteralPath $Installed).Hash -ne (Get-FileHash -LiteralPath $StagedNotices).Hash) {
+      throw "installed third-party notices differ from the staged copy"
+    }
+  }
+  $WheelMetadata = Join-Path $InstallDir "brain\python\Lib\site-packages"
+  $WheelLicense = Get-ChildItem -LiteralPath $WheelMetadata -Directory -Filter "*.dist-info" |
+    Get-ChildItem -File -Recurse -Filter "LICENSE*" | Select-Object -First 1
+  if (-not $WheelLicense) { throw "no Python wheel licenses installed" }
 
   # What a user types in a new CMD window finds both commands on PATH (public
   # #1105: freefall-brain.cmd was only in the install folder, not on PATH). A new

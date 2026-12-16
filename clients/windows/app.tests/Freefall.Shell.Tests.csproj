@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../app/ShellModel.cs" Link="ShellModel.cs"/>
+    <Compile Include="../app/StartupEscape.cs" Link="StartupEscape.cs"/>
   </ItemGroup>
 </Project>

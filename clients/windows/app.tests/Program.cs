@@ -21,6 +21,17 @@ Preferences Complete(Preferences p)
     return p;
 }
 
+// The Rust keyboard monitor starts after the local brain. Until then the
+// command window must still honour two intentional Escape presses.
+var stop = new StartupEscape();
+Check(!stop.Press(10, false) && !stop.Press(11, true), "Auto-repeat does not stop");
+Check(stop.Press(1010, false), "Double Esc includes the 1-second boundary");
+Check(!stop.Press(1020, false), "Stop is consumed");
+Check(!stop.Press(2021, false), "One late Escape starts a new pair");
+stop.Reset();
+Check(!stop.Press(2022, false), "A new task never inherits the first press");
+Check(!stop.Press(2010, false), "A regressing clock is not a double press");
+
 var demo = new Preferences();
 Check(demo.Provider.Demo && demo.Mode == "dry-run", "Safe default");
 Refused(() => demo.Request("test", null, false), "Not through onboarding yet");

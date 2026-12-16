@@ -23,6 +23,7 @@ internal partial class MainWindow : Window, IDisposable
     private readonly List<string> _lines = new();
     private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly Stopwatch _time = new();
+    private readonly StartupEscape _escape = new();
     private Tray? _tray;
     private Window? _modal;
     private CancellationTokenSource? _operation;
@@ -99,7 +100,7 @@ internal partial class MainWindow : Window, IDisposable
         ModeNote.Text = _p.Mode switch
         {
             "guide" => "Explains what to do. You do the clicking.",
-            "background" => "Acts in apps while your pointer stays put. Press Esc twice to stop.",
+            "background" => "Keep the target visible. Drag this panel away from controls Freefall needs to click.",
             _ => "Shows what it would do. Nothing is clicked."
         };
     }
@@ -196,6 +197,7 @@ internal partial class MainWindow : Window, IDisposable
 
     private void Begin(string title, bool listening)
     {
+        _escape.Reset();
         _operation = new CancellationTokenSource();
         _listening = listening;
         _retryText = null;
@@ -265,7 +267,7 @@ internal partial class MainWindow : Window, IDisposable
         bool confirmed = false;
         if (!p.Provider.Demo)
         {
-            if (ScopePicker.BackgroundError(p) is string missing)
+            if (ScopePicker.PinForReview(p) is string missing)
             {
                 Result("What happened", missing);
                 return;
@@ -409,6 +411,7 @@ internal partial class MainWindow : Window, IDisposable
         if (e.Key != Key.Escape) return;
         if (_listening) Cancel();
         else if (_operation == null) { Cancel(); Hide(); }
+        else if (_escape.Press(Environment.TickCount64, e.IsRepeat)) Cancel();
         e.Handled = true;
     }
 

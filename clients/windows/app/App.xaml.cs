@@ -112,6 +112,20 @@ public partial class App : Application
             setup.Preview(page);
             Render(setup, "onboarding-" + page, 720, 700);
         }
+        // Exercise the real Share button, not just Preferences.Advance.
+        // Reviewing Whole screen must preserve Guide, but can never enable
+        // Background on an unspecified target.
+        foreach (string mode in new[] { "guide", "background" })
+        {
+            var review = new Preferences
+            {
+                Vendor = "ollama", Model = "qwen2.5vl:7b", Mode = mode, Stage = Page.Share, PrivateApp = null
+            };
+            var window = new OnboardingWindow(review, preview: true);
+            window.Next.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            if (review.Stage != Page.Permissions || review.Mode != (mode == "guide" ? "guide" : "dry-run"))
+                throw new InvalidOperationException("Unexpected mode after reviewing sharing.");
+        }
         var normal = new Preferences { Vendor = "ollama", Model = "qwen2.5vl:7b", PrivateApp = "notepad" };
         while (normal.Stage != Page.Complete)
             if (!normal.Advance(accept: true)) throw new InvalidOperationException("Onboarding gate failed.");

@@ -16,12 +16,68 @@ use freefall_client_core::transport::{Incoming, Transport, WsTransport};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+// Local WPF pipe only. Never put these fields in the WebSocket envelope.
+#[derive(Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "PascalCase")]
+struct ReviewedScope {
+    pid: u32,
+    created: u64,
+    display: Option<String>,
+}
+
+impl ReviewedScope {
+    fn matches(&self, private: bool) -> bool {
+        match &self.display {
+            Some(s) => !private && self.pid == 0 && self.created == 0 && !s.trim().is_empty() && s.len() <= 512,
+            None => private && self.pid != 0 && self.created != 0,
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    fn app(target: freefall_client_core::privacy::TargetBinding) -> Self {
+        Self {
+            pid: target.pid,
+            created: target.start_time,
+            display: None,
+        }
+    }
+
+    #[cfg(windows)]
+    fn resolve(name: Option<&str>) -> Result<Self, String> {
+        match name {
+            Some(app) => crate::win::find_target(app)
+                .map(Self::app)
+                .map_err(|_| "cannot verify selected app".to_string()),
+            None => Ok(Self {
+                pid: 0,
+                created: 0,
+                display: Some(crate::win::capture::primary_identity()?),
+            }),
+        }
+    }
+}
+
+/// Metadata-only preflight before the WPF review. No capture backend, input
+/// hooks, UI Automation, titles, credentials, brain or network connection.
+#[cfg(windows)]
+pub(super) fn resolve_scope() -> Result<(), String> {
+    let app: Option<String> = serde_json::from_str(&read_line()?).map_err(|_| "invalid desktop scope")?;
+    crate::win::init()?;
+    emit(json!(ReviewedScope::resolve(app.as_deref())?))
+}
+
+#[cfg(not(windows))]
+pub(super) fn resolve_scope() -> Result<(), String> {
+    Err("desktop scope requires Windows".into())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     text: String,
     mode: String,
     private: Option<String>,
+    review: Option<ReviewedScope>,
     seconds: u64,
     provider: String,
     port: u16,
@@ -59,12 +115,26 @@ impl Request {
         if mode == Mode::Drive || (mode == Mode::Background && self.private.is_none()) {
             return Err("desktop mode requires a supported scope".into());
         }
-        if self.provider.starts_with("fake:")
-            && (self.provider != "fake:demo" || self.private.is_some() || mode != Mode::DryRun)
+        if self.provider.starts_with("fake:") {
+            if self.provider != "fake:demo" || self.private.is_some() || self.review.is_some() || mode != Mode::DryRun {
+                return Err("Demo requires a synthetic dry run".into());
+            }
+        } else if !self
+            .review
+            .as_ref()
+            .is_some_and(|pin| pin.matches(self.private.is_some()))
         {
-            return Err("Demo requires a synthetic dry run".into());
+            return Err("desktop scope was not reviewed".into());
         }
         Ok(mode)
+    }
+
+    #[cfg(any(windows, test))]
+    fn confirm_scope(&self, current: &ReviewedScope) -> Result<(), String> {
+        if self.review.as_ref() != Some(current) || !current.matches(self.private.is_some()) {
+            return Err("the reviewed app or display changed".into());
+        }
+        Ok(())
     }
 }
 
@@ -138,8 +208,16 @@ impl<T: Transport> Transport for Owned<'_, T> {
 fn native(r: &Request, mode: Mode) -> Result<(Backends, RunHooks), String> {
     use crate::win;
     win::init()?;
-    let target = r.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, mode == Mode::Background)?;
+    let current = ReviewedScope::resolve(r.private.as_deref())?;
+    r.confirm_scope(&current)?;
+    let target = r
+        .private
+        .as_ref()
+        .map(|_| freefall_client_core::privacy::TargetBinding {
+            pid: current.pid,
+            start_time: current.created,
+        });
+    let backends = win::reviewed_backends(target, mode == Mode::Background, current.display)?;
     let monitor = win::monitor::Monitor::start()?;
     Ok((
         backends,
@@ -195,7 +273,9 @@ pub(super) fn run() -> Result<(), String> {
             let Ok(answer) = serde_json::from_str::<Answer>(&line) else {
                 break;
             };
-            if tx.send(answer).is_err() {
+            // One outstanding prompt at a time. A duplicate reply must
+            // fail closed, not block this thread from observing Stop/EOF.
+            if tx.try_send(answer).is_err() {
                 break;
             }
         }
@@ -324,6 +404,7 @@ mod tests {
         Request {
             text: "demo".into(),
             private: None,
+            review: None,
             mode: "dry-run".into(),
             seconds: 30,
             port: 48761,
@@ -342,15 +423,69 @@ mod tests {
         assert!(r.mode().is_err());
         r.provider = "openai:example".into();
         r.mode = "background".into();
+        assert!(r.mode().is_err());
+        r.review = Some(ReviewedScope::app(freefall_client_core::runner::FAKE_TARGET));
         assert_eq!(r.mode().unwrap(), Mode::Background);
         r.private = None;
         assert!(r.mode().is_err());
         r.mode = "drive".into();
         assert!(r.mode().is_err());
         r.mode = "guide".into();
+        assert!(r.mode().is_err());
+        r.review = Some(ReviewedScope {
+            pid: 0,
+            created: 0,
+            display: Some("test-primary".into()),
+        });
         assert_eq!(r.mode().unwrap(), Mode::Guide);
         r.brain_proof = r.app_proof.clone();
         assert!(r.mode().is_err());
+    }
+
+    #[test]
+    fn review_pins_the_instance_not_just_the_name() {
+        let mut r = request();
+        let pin =
+            |pid, start_time| ReviewedScope::app(freefall_client_core::privacy::TargetBinding { pid, start_time });
+        r.review = Some(pin(41, 1234));
+        assert!(r.mode().is_err(), "demo never uses a live pin");
+        r.provider = "ollama:test".into();
+        r.private = Some("sample".into());
+        assert!(r.mode().is_ok());
+        assert!(r.confirm_scope(&pin(41, 1234)).is_ok());
+        assert!(
+            r.confirm_scope(&pin(42, 1234)).is_err(),
+            "same-name instance moved to front"
+        );
+        assert!(r.confirm_scope(&pin(41, 1235)).is_err(), "PID reused");
+        for bad in [pin(0, 1234), pin(41, 0)] {
+            r.review = Some(bad);
+            assert!(r.mode().is_err());
+        }
+        let sample = r#"{"Pid":41,"Created":133798008123456789,"Display":null}"#;
+        assert!(serde_json::from_str::<ReviewedScope>(sample).unwrap() == pin(41, 133798008123456789));
+    }
+
+    #[test]
+    fn review_does_not_follow_a_reassigned_primary_display() {
+        use crate::winlist::primary_key;
+        let rect = [0, 0, 1920, 1080];
+        let key = |h, bounds, name: &str| ReviewedScope {
+            pid: 0,
+            created: 0,
+            display: primary_key(h, bounds, &[name.to_string()]),
+        };
+        let mut r = request();
+        r.provider = "ollama:test".into();
+        r.review = Some(key(5, rect, "device-a"));
+        assert!(r.mode().is_ok());
+        assert!(r.confirm_scope(&key(5, rect, "device-a")).is_ok());
+        assert!(r.confirm_scope(&key(6, rect, "device-a")).is_err());
+        assert!(r.confirm_scope(&key(5, rect, "device-b")).is_err());
+        assert!(r.confirm_scope(&key(5, [0, 0, 1600, 900], "device-a")).is_err());
+        assert!(primary_key(5, rect, &[]).is_none());
+        assert!(primary_key(5, rect, &["a".into(), "b".into()]).is_none());
+        assert!(primary_key(5, rect, &[String::new()]).is_none());
     }
 
     fn incoming(socket: &mut MemTransport) -> Value {

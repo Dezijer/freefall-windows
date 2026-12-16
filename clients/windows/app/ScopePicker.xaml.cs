@@ -58,6 +58,20 @@ internal partial class ScopePicker : UserControl
 
     [DllImport("user32.dll")] private static extern bool IsIconic(nint hwnd);
 
+    // Called on Submit's task-local copy, before displaying TaskReview.
+    // No key, prompt, image, title, hook or brain is needed to resolve it.
+    internal static string? PinForReview(Preferences p)
+    {
+        p.Review = null;
+        if (p.Provider.Demo) return null;
+        if (p.ValidationError is string error) return error;
+        p.Review = DesktopSession.ResolveScope(AppContext.BaseDirectory, p.PrivateApp);
+        if (p.Review != null) return null;
+        return p.PrivateApp == null
+            ? "Could not verify the primary display. Try Private mode or check your installation."
+            : $"Could not verify {p.PrivateApp}. Open or restore it and try again.";
+    }
+
     // Friendly preflight only. PID binding, capture ownership and visibility
     // checks still happen independently in the Windows backend at run time.
     internal static string? BackgroundError(Preferences p)

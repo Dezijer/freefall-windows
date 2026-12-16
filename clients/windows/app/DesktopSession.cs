@@ -107,6 +107,32 @@ internal sealed class DesktopSession(string directory)
         return child;
     }
 
+    // The same bundled client resolves the topmost instance on both sides
+    // of the consent dialog, including Store app hosts. This metadata-only
+    // mode accepts a name (or null) on a private pipe and returns one small
+    // record. Use no application settings, API keys, hooks or screen capture.
+    internal static ReviewedScope? ResolveScope(string directory, string? app)
+    {
+        string exe = Path.GetFullPath(Path.Combine(directory, "..", "bin", "freefall-windows.exe"));
+        if (!File.Exists(exe)) return null;
+        try
+        {
+            using var client = Start(StartInfo(exe, "--desktop-scope"));
+            client.StandardInput.WriteLine(JsonSerializer.Serialize(app));
+            client.StandardInput.Close();
+            if (!client.WaitForExit(3500))
+            {
+                client.Kill();
+                return null;
+            }
+            if (client.ExitCode != 0) return null;
+            var pin = JsonSerializer.Deserialize<ReviewedScope>(client.StandardOutput.ReadToEnd());
+            return pin?.Matches(app) == true ? pin : null;
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException or
+            JsonException or DecoderFallbackException or UnauthorizedAccessException) { return null; }
+    }
+
     private static async Task Drain(Stream stream)
     {
         try { await stream.CopyToAsync(Stream.Null).ConfigureAwait(false); }
@@ -178,6 +204,8 @@ internal sealed class DesktopSession(string directory)
 
     internal async Task RunAsync(RunRequest r, Action<SessionEvent, Action<bool>> receive, CancellationToken ct)
     {
+        if (r.ModelSpec == "fake:demo" ? r.Review != null : r.Review?.Matches(r.PrivateApp) != true)
+            throw new InvalidOperationException("Review the app or display for this task first.");
         var python = Path.Combine(install, "brain", "python", "python.exe");
         var client = Path.Combine(install, "bin", "freefall-windows.exe");
         var config = Path.Combine(install, "desktop", "defaults.toml");
@@ -195,7 +223,7 @@ internal sealed class DesktopSession(string directory)
                 var payload = JsonSerializer.Serialize(new
                 {
                     text = r.Text, mode = r.Mode, @private = r.PrivateApp, seconds = r.Seconds,
-                    provider = r.ModelSpec, port, nonce,
+                    provider = r.ModelSpec, port, nonce, review = r.Review,
                     app_proof = Proof(owner, "app", nonce),
                     brain_proof = Proof(owner, "brain", nonce)
                 });
