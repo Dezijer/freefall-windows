@@ -7,34 +7,36 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/Dezijer/freefall-windows/actions/workflows/ci.yml"><img src="https://github.com/Dezijer/freefall-windows/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Dezijer/freefall-windows/actions/workflows/windows-preview.yml"><img src="https://github.com/Dezijer/freefall-windows/actions/workflows/windows-preview.yml/badge.svg?branch=ci%2Fwindows-preview-v01" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Windows-x64-blue" alt="Windows x64">
 </p>
 
-# Freefall for Windows
+<p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
 
-A native Windows desktop client for [Freefall](https://github.com/walidboulanouar/freefall).
-Use the tray or press **Ctrl+Alt+Space** to enter a request. Dictate a phrase,
-review it, then choose whether to share one app or the primary display. A
-local, scripted **Demo** is the default: no microphone, API key, screen capture
-or real input is required to try it.
+<p align="center">
+  <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
+</p>
 
-**Development build, x64.** This branch adds a WPF application and does not
-point at an upstream installer: the old console preview does not contain this UI.
-
-- [Windows setup, feature comparison and manual checks](clients/windows/DESKTOP.md)
-- [Build the MSI, console reference and diagnostics](clients/windows/README.md)
-- [MIT license and attribution](LICENSE)
-
-The Windows client supports Guide, dry runs and Background in a selected
-application. It does not enable unrestricted Drive or continuous Live voice.
-The sections below describe the **upstream macOS application**, not the
-current Windows feature set.
-
-## Upstream macOS application
+Freefall for Windows is a fork of [Freefall](https://github.com/walidboulanouar/freefall) with a native tray app. Type or dictate a request, then preview the steps in Dry-run, follow along in Guide, or let Background click and type in one app while your pointer stays put.
 
 ## Install
+
+**Windows x64.** Build from the repository root in PowerShell 7 (needs Python 3.13 with pip, Rust for MSVC, Visual Studio C++ Build Tools and the [.NET 8 SDK](clients/windows/global.json)):
+
+```powershell
+pwsh -NoProfile -File clients/windows/packaging/build-msi.ps1 -HostPython python
+```
+
+Open the unsigned MSI in `clients\windows\packaging\out`, then launch **Freefall** from the Start menu. To try it without installing, run `.\clients\windows\packaging\out\stage\desktop\Freefall.Desktop.exe` after the build.
+
+**First open.** Pick **Demo** and click **Show me** on the last page to watch Freefall search a practice directory for Jev. No API key, microphone or screen capture needed.
+
+Press **Ctrl+Alt+Space** to open Freefall. To dictate, enable the shortcut in Settings > Shortcuts, hold **Ctrl+Space** to speak and release to review the text. Choose a model in Settings > Models and share one app or the primary display in Settings > Privacy. Click **Stop** or press **Esc twice** to stop a task.
+
+[Windows setup and tests](clients/windows/DESKTOP.md) · [Console and packaging](clients/windows/README.md)
+
+### Upstream macOS app
 
 macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
 
