@@ -22,7 +22,9 @@ Freefall for Windows is a fork of [Freefall](https://github.com/walidboulanouar/
 
 ## Install
 
-**Windows x64.** Build from the repository root in PowerShell 7 (needs Python 3.13 with pip, Rust for MSVC, Visual Studio C++ Build Tools and the [.NET 8 SDK](clients/windows/global.json)):
+**Windows x64.** [Download the Freefall 0.2.1 Preview installer](https://github.com/Dezijer/freefall-windows/releases/download/windows-0.2.1-preview.1/Freefall-windows-x64.msi), then open **Freefall** from the Start menu. The MSI is unsigned. [Release notes and SHA-256 checksums](https://github.com/Dezijer/freefall-windows/releases/tag/windows-0.2.1-preview.1).
+
+**Build from source instead.** Run from the repository root in PowerShell 7 (needs Python 3.13 with pip, Rust for MSVC, Visual Studio C++ Build Tools and the [.NET 8 SDK](clients/windows/global.json)):
 
 ```powershell
 pwsh -NoProfile -File clients/windows/packaging/build-msi.ps1 -HostPython python
