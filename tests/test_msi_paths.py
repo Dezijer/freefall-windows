@@ -7,8 +7,12 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_check_msi import pe
 
+REPO = Path(__file__).resolve().parents[1]
 SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
+# build-msi.ps1 runs this on the client it built, so the fake checkout needs it.
+CHECK_MSI = Path("scripts/ci/check_msi.py")
 
 
 @pytest.mark.skipif(sys.platform != "win32" and not shutil.which("pwsh"), reason="needs PowerShell")
@@ -19,6 +23,7 @@ SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
         ("work [2026]", "", ""),
         ("missing", "missing", "expected one Windows client from cargo, got 0"),
         ("duplicate", "duplicate", "expected one Windows client from cargo, got 2"),
+        ("vcrt", "vcrt", "the client needs a Visual C++ runtime DLL (see above)"),
         ("failed", "failed", "dotnet publish failed"),
         ("incomplete", "incomplete", "incomplete self-contained desktop: missing coreclr.dll"),
     ],
@@ -27,7 +32,9 @@ def test_msi_uses_actual_artifacts_and_literal_paths(tmp_path, checkout, problem
     root = tmp_path / checkout
     script = root / SCRIPT
     script.parent.mkdir(parents=True)
-    shutil.copyfile(Path(__file__).resolve().parents[1] / SCRIPT, script)
+    shutil.copyfile(REPO / SCRIPT, script)
+    (root / CHECK_MSI).parent.mkdir(parents=True)
+    shutil.copyfile(REPO / CHECK_MSI, root / CHECK_MSI)
     (root / "LICENSE").write_text("fixture", encoding="ascii")
     # A previous local build at the old hard-coded location must not ship.
     stale_exe = root / "clients/target/release/freefall-windows.exe"
@@ -35,7 +42,8 @@ def test_msi_uses_actual_artifacts_and_literal_paths(tmp_path, checkout, problem
     stale_exe.write_bytes(b"wrong")
     exe = tmp_path / "target [custom]/release/freefall-windows.exe"
     exe.parent.mkdir(parents=True)
-    exe.write_bytes(b"fresh")
+    client = pe(["KERNEL32.dll", "VCRUNTIME140.dll"] if problem == "vcrt" else ["KERNEL32.dll"])
+    exe.write_bytes(client)
     stage = script.parent / "out/stage"
     stage.mkdir(parents=True)
     stale = stage / "stale.txt"
@@ -69,7 +77,7 @@ def test_msi_uses_actual_artifacts_and_literal_paths(tmp_path, checkout, problem
     $script = Join-Path $env:CHECKOUT 'clients\windows\packaging\build-msi.ps1'
     $before = (Get-Location).Path
     try {
-        & $script -ClientOnly
+        & $script -ClientOnly -HostPython $env:TEST_PYTHON
         if ($env:EXPECTED) { throw 'invalid build succeeded' }
     } catch {
         if (-not $env:EXPECTED -or $_.Exception.Message -ne $env:EXPECTED) { throw }
@@ -80,12 +88,19 @@ def test_msi_uses_actual_artifacts_and_literal_paths(tmp_path, checkout, problem
     subprocess.run(
         [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
         cwd=tmp_path,
-        env={**os.environ, "CHECKOUT": str(root), "CLIENT": str(exe), "PROBLEM": problem, "EXPECTED": expected},
+        env={
+            **os.environ,
+            "CHECKOUT": str(root),
+            "CLIENT": str(exe),
+            "PROBLEM": problem,
+            "EXPECTED": expected,
+            "TEST_PYTHON": sys.executable,
+        },
         check=True,
         timeout=30,
     )
     assert not stale.exists()
     if not problem:
-        assert (stage / "bin" / exe.name).read_bytes() == b"fresh"
+        assert (stage / "bin" / exe.name).read_bytes() == client
         assert (stage / "desktop/Freefall.Desktop.exe").read_bytes() == b"desktop"
         assert not list(stage.parent.glob("*.msi"))

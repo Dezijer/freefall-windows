@@ -40,7 +40,7 @@ param(
   [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
   [string] $HostPython = "python",
-  [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version = "0.2.1",
+  [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version = "0.3.0",
   [switch] $ClientOnly,
   [string] $WixVersion = "5.0.2"
 )
@@ -62,12 +62,16 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Stage "bin"), (Join-Path $
 Write-Host "1/4 client (release)"
 # No build-machine paths in the binary: panic locations name the checkout
 # and the cargo registry (which holds the user name); map both to neutral names.
+# The C runtime is linked in (crt-static): a clean Windows has no Visual C++
+# runtime, and the v0.2.0 client, which needed VCRUNTIME140.dll, could not
+# start there. The CI runners have it installed, so only the import check
+# below catches that.
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
 # RUSTFLAGS splits on spaces in checkout/user names. Its encoded form keeps
 # each flag intact. Restore the caller's value on failure as well as success.
 $PreviousFlags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
-  $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$Root=freefall", "--remap-path-prefix=$CargoHome=cargo") -join [char]31
+  $env:CARGO_ENCODED_RUSTFLAGS = @("-Ctarget-feature=+crt-static", "--remap-path-prefix=$Root=freefall", "--remap-path-prefix=$CargoHome=cargo") -join [char]31
   $Messages = cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") `
     -p freefall-windows --bin freefall-windows --target $Target --message-format=json-render-diagnostics
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
@@ -84,6 +88,8 @@ if ((Split-Path -Leaf $Exe) -ne "freefall-windows.exe" -or -not (Test-Path -Lite
   throw "missing Windows client: $Exe"
 }
 Copy-Item -LiteralPath $Exe -Destination (Join-Path $Stage "bin")
+& $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\freefall-windows.exe")
+if ($LASTEXITCODE -ne 0) { throw "the client needs a Visual C++ runtime DLL (see above)" }
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
 
 # The Start menu opens the desktop app. Ship the WPF runtime, including the

@@ -73,14 +73,14 @@ jobs:
           rustup default "$RUST_TOOLCHAIN"
       - name: Build the Windows x64 MSI
         shell: pwsh
-        run: clients/windows/packaging/build-msi.ps1 -HostPython python -Version 0.2.1
+        run: clients/windows/packaging/build-msi.ps1 -HostPython python -Version 0.3.0
       - name: Install, exercise the scripted app and remove from the runner
         shell: pwsh
         run: |
           $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "Freefall-*-x64.msi")
           if ($msi.Count -ne 1) { throw "Expected a single MSI" }
           $before = (Get-FileHash -LiteralPath $msi[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName -Version 0.2.1
+          clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName -Version 0.3.0
           if ($LASTEXITCODE -ne 0) { throw "MSI install tests failed" }
           if ($before -ne (Get-FileHash -LiteralPath $msi[0].FullName -Algorithm SHA256).Hash) {
             throw "The MSI changed during the install check"
@@ -95,7 +95,7 @@ jobs:
         if: github.event_name == 'push' && github.repository == 'Dezijer/freefall-windows' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: Freefall-Windows-0.2.1-x64
+          name: Freefall-Windows-0.3.0-x64
           path: approved-msi/
           retention-days: 7
           if-no-files-found: error

@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::fakes;
-use freefall_client_core::privacy::{CaptureScope, private_display};
+use freefall_client_core::privacy::{CaptureScope, TargetBinding, private_display};
 use freefall_client_core::protocol::{BrainEvent, Envelope, Mode, ev};
-use freefall_client_core::runner::RunHooks;
-use freefall_client_core::session::{Client, ClientConfig};
+use freefall_client_core::runner::FAKE_TARGET;
+use freefall_client_core::session::{Client, ClientConfig, UserMonitor};
 use freefall_client_core::transport::{Incoming, Transport, WsTransport};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -204,8 +204,15 @@ impl<T: Transport> Transport for Owned<'_, T> {
     }
 }
 
+// The WPF shell already owns scope review and supplies per-session proofs via
+// its private pipe. Do not reuse the CLI runner's terminal consent or env token.
+struct DesktopHooks {
+    target: TargetBinding,
+    user_events: UserMonitor,
+}
+
 #[cfg(windows)]
-fn native(r: &Request, mode: Mode) -> Result<(Backends, RunHooks), String> {
+fn native(r: &Request, mode: Mode) -> Result<(Backends, DesktopHooks), String> {
     use crate::win;
     win::init()?;
     let current = ReviewedScope::resolve(r.private.as_deref())?;
@@ -221,15 +228,15 @@ fn native(r: &Request, mode: Mode) -> Result<(Backends, RunHooks), String> {
     let monitor = win::monitor::Monitor::start()?;
     Ok((
         backends,
-        RunHooks {
-            target: target.unwrap_or(freefall_client_core::runner::FAKE_TARGET),
+        DesktopHooks {
+            target: target.unwrap_or(FAKE_TARGET),
             user_events: Box::new(move || monitor.drain()),
         },
     ))
 }
 
 #[cfg(not(windows))]
-fn native(_: &Request, _: Mode) -> Result<(Backends, RunHooks), String> {
+fn native(_: &Request, _: Mode) -> Result<(Backends, DesktopHooks), String> {
     Err("real desktop sessions require Windows".into())
 }
 
@@ -282,7 +289,13 @@ pub(super) fn run() -> Result<(), String> {
         reader_stop.store(true, Ordering::Release);
     });
     let (backends, hooks) = if request.provider == "fake:demo" {
-        (fakes::backends(None).0, RunHooks::fake())
+        (
+            fakes::backends(None).0,
+            DesktopHooks {
+                target: FAKE_TARGET,
+                user_events: Box::new(Vec::new),
+            },
+        )
     } else {
         native(&request, mode)?
     };
